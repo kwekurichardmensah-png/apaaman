@@ -61,6 +61,10 @@ Pushes to `main` trigger [the Render deploy workflow](.github/workflows/deploy-r
 
 Deploy behind HTTPS, then open the site on your phone. On Android, choose **Install app** from the app screen or browser menu. On iPhone or iPad, use **Share → Add to Home Screen** in Safari. The installed app uses the same site, account, and server data.
 
+## Android APK
+
+The `android/` folder contains the Bubblewrap Trusted Web Activity project for `https://apaaman.site`. The signed APK is published under GitHub Releases and can also be built locally with Bubblewrap from that folder. Set `BUBBLEWRAP_KEYSTORE_PASSWORD` and `BUBBLEWRAP_KEY_PASSWORD` for the private signing key before building. Keep that key and its passwords backed up securely; they are intentionally not committed.
+
 The Rides page opens on live OpenStreetMap tiles centered on Apam when online; the bundled offline map remains available with **Offline map**. The place-search bar remains visible in either map mode, though searches require an internet connection. Search for places in Ghana or tap **My location** to request location access. Online map tiles and searches are not cached for offline use. A place-search query is sent to OpenStreetMap's Nominatim service. Location is requested only after you tap **My location**; Apaaman does not send or save your coordinates, but OpenStreetMap can infer the approximate area you view from its tile requests. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License (ODbL) 1.0.
 
 Riders can post pickup and destination requests, while drivers can search open ride requests and accept them. Riders can also search driver offers by route and request a match. Both sides can see the matched status and update the trip status; the app does not provide live driver tracking or payments.

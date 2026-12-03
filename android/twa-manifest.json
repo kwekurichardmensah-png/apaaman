@@ -1,0 +1,50 @@
+{
+  "packageId": "site.apaaman.app",
+  "host": "apaaman.site",
+  "name": "Apaaman",
+  "launcherName": "Apaaman",
+  "display": "standalone",
+  "themeColor": "#1F7A4D",
+  "themeColorDark": "#000000",
+  "navigationColor": "#000000",
+  "navigationColorDark": "#000000",
+  "navigationDividerColor": "#000000",
+  "navigationDividerColorDark": "#000000",
+  "backgroundColor": "#F6F4EE",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://apaaman.site/icon-512.png",
+  "maskableIconUrl": "https://apaaman.site/icon-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./apaaman-release.keystore",
+    "alias": "apaaman"
+  },
+  "appVersionName": "0.1.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "unknown",
+  "webManifestUrl": "https://apaaman.site/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://apaaman.site/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "displayOverride": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "appVersion": "0.1.0"
+}
