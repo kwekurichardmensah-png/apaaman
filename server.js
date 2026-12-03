@@ -115,7 +115,7 @@ function searchOpenStreetMap(query) {
       response = await fetch(url, {
         headers: {
           Accept: 'application/json',
-          'User-Agent': 'Apaaman/0.1 (+https://apaaman.onrender.com)',
+          'User-Agent': 'Apaaman/0.1 (+https://apaaman.site)',
         },
         signal: AbortSignal.timeout(10000),
       });

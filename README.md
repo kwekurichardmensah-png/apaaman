@@ -32,7 +32,7 @@ Open http://localhost:8000. The API health check is at http://localhost:8000/hea
 
 On a new installation, optionally set `APAAMAN_ADMIN_PHONE` and `APAAMAN_ADMIN_PIN` before starting the server to create or update an admin account. The PIN must be 4–6 digits. Keep these values private; do not commit them to the repository.
 
-The SQLite database and uploaded images are stored locally in `data/` and `uploads/`. Back them up, and use persistent storage when deploying. Set `APAAMAN_STORAGE_DIR` to the mounted disk's path to keep both directories on that disk.
+The SQLite database and uploaded images are stored locally in `data/` and `uploads/`. Back them up. For local setups that need the data stored elsewhere, set `APAAMAN_STORAGE_DIR` to that local path.
 
 ## Community sections
 
@@ -42,24 +42,11 @@ The Dashboard links to Education, Jobs, Health, and News. Administrators curate 
 
 Users who forget their PIN must contact a community administrator through a trusted channel. The administrator can search for the account and issue a random temporary PIN; the user must change it before accessing the app. Administrators should independently verify the account holder before resetting a PIN and share temporary PINs privately.
 
-To enable the admin tools on Render, set `APAAMAN_ADMIN_PHONE` and `APAAMAN_ADMIN_PIN` as private environment variables. Use a phone number and a 4–6 digit PIN that only the administrator knows. The account is created or promoted to administrator when the server starts. Never commit these values or share them in chat.
-
-## Deploy to Render
-
-The root `render.yaml` configures a Node web service in Frankfurt with a 1 GB persistent disk for the database and uploaded photos. Create a Blueprint in Render from this repository and review the service and disk charges before applying it. Set any admin bootstrap credentials in Render's private environment settings, not in this repository.
-
-### Automatic GitHub deployment
-
-Pushes to `main` trigger [the Render deploy workflow](.github/workflows/deploy-render.yml).
-
-1. In Render, open the Apaaman service and create a deploy hook.
-2. In GitHub, open **Settings → Secrets and variables → Actions**.
-3. Create a repository secret named `RENDER_DEPLOY_HOOK_URL` containing the deploy-hook URL.
-4. Push a commit to `main`; GitHub Actions will trigger the Render deployment.
+The source code and Android APK releases are hosted on GitHub. Run the web app locally with the commands above; no cloud deployment is configured.
 
 ## Install on mobile
 
-Deploy behind HTTPS, then open the site on your phone. On Android, choose **Install app** from the app screen or browser menu. On iPhone or iPad, use **Share → Add to Home Screen** in Safari. The installed app uses the same site, account, and server data.
+Open the site over HTTPS on your phone. On Android, choose **Install app** from the app screen or browser menu. On iPhone or iPad, use **Share → Add to Home Screen** in Safari. The installed app uses the same site, account, and server data.
 
 ## Android APK
 
