@@ -247,8 +247,12 @@ function bottomNav() {
   const active = TAB_FOR[route().name] || 'chats';
   const unread = convs.reduce((s, c) => s + (c.unread || 0), 0);
   const tabs = [['chats', '💬', 'Chats'], ['market', '🛒', 'Market'], ['rides', '🚗', 'Rides'], ['people', '👥', 'People'], ['dashboard', '📊', 'Dashboard']];
-  return h('nav', { class: 'bottomnav' }, tabs.map(([key, icon, label]) =>
-    h('a', { href: `#/${key}`, class: active === key ? 'active' : '' },
+  return h('nav', { class: 'bottomnav', 'aria-label': 'Main navigation' }, tabs.map(([key, icon, label]) =>
+    h('a', {
+      href: `#/${key}`,
+      class: active === key ? 'active' : '',
+      'aria-current': active === key ? 'page' : null,
+    },
       h('span', { class: 'ic' }, icon, key === 'chats' && unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null),
       h('span', {}, label))));
 }
@@ -258,14 +262,17 @@ function updateNav() {
   if (nav) nav.replaceWith(bottomNav());
 }
 
-function layout(title, content, { back, actions = [], nav = true, subtitle, titleHref, fixed = false } = {}) {
+function layout(title, content, { back, actions = [], nav = true, subtitle, titleHref, headerAvatar, fixed = false } = {}) {
   const heading = h('h1', {}, title);
+  const peerAvatar = headerAvatar ? avatar(headerAvatar, 38) : null;
+  if (peerAvatar) peerAvatar.classList.add('chat-header-avatar');
   const profileLink = me
     ? h('a', { class: 'topbar-profile', href: '#/me', 'aria-label': 'Me', title: 'Me' },
       avatar(me, 32), h('span', {}, 'Me'))
     : null;
   const header = h('header', { class: 'topbar' },
     back ? h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => { location.hash = back; } }, '‹') : null,
+    peerAvatar,
     h('div', { class: 'title' }, titleHref ? h('a', { href: titleHref }, heading) : heading, subtitle ? h('small', {}, subtitle) : null),
     h('div', { class: 'actions' }, actions, profileLink));
   const main = h('main', { class: fixed ? 'fixed' : '' }, content);
@@ -527,12 +534,12 @@ async function renderChats(alive) {
   await loadConvs();
   if (!alive()) return;
   const content = convs.length
-    ? h('ul', { class: 'list' }, convs.map((c) => h('li', {},
-      h('a', { class: 'row', href: `#/chat/${c.id}` },
+    ? h('ul', { class: 'list chat-list' }, convs.map((c) => h('li', { class: 'chat-list-item' },
+      h('a', { class: `row chat-row${c.unread ? ' unread' : ''}`, href: `#/chat/${c.id}` },
         avatar({ id: c.avatar_id, name: c.title, avatar: c.avatar }),
-        h('div', { class: 'grow' },
-          h('div', { class: 'row-top' }, h('strong', { class: 'ellipsis' }, c.title), h('span', { class: 'time' }, c.last_at ? fmtTime(c.last_at) : '')),
-          h('div', { class: 'row-bottom' }, h('span', { class: 'muted ellipsis' }, preview(c)), c.unread ? h('span', { class: 'badge' }, c.unread) : null))))))
+        h('div', { class: 'grow chat-row-content' },
+          h('div', { class: 'chat-row-top' }, h('strong', { class: 'ellipsis' }, c.title), h('span', { class: 'time' }, c.last_at ? fmtTime(c.last_at) : '')),
+          h('div', { class: 'chat-row-bottom' }, h('span', { class: 'chat-preview ellipsis' }, preview(c)), c.unread ? h('span', { class: 'badge' }, c.unread) : null))))))
     : empty('💬', 'No chats yet', 'Find someone in People and send them a message, or start a group.',
       h('a', { class: 'btn primary', href: '#/people' }, 'Find people'));
   layout('Chats', content, { actions: [h('a', { class: 'btn small', href: '#/newgroup' }, '+ Group')] });
@@ -806,6 +813,7 @@ async function renderChat(id, alive) {
     back: '#/chats', nav: false, fixed: true,
     subtitle: conv.type === 'group' ? `${conv.member_count} members` : conv.other_role,
     titleHref: conv.type === 'direct' ? `#/person/${conv.other_id}` : null,
+    headerAvatar: { id: conv.avatar_id, name: conv.title, avatar: conv.avatar },
   });
 
   chat = { id, conv, listEl, messages, ids: new Set(messages.map((m) => m.id)), hasMore: messages.length === 50, nearBottom: true };

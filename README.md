@@ -15,6 +15,19 @@ npm start
 
 Open http://localhost:3000.
 
+## Python starter app
+
+The repository also includes a minimal FastAPI app:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --reload
+```
+
+Open http://localhost:8000. The API health check is at http://localhost:8000/health.
+
 ## Admin setup
 
 On a new installation, optionally set `APAAMAN_ADMIN_PHONE` and `APAAMAN_ADMIN_PIN` before starting the server to create or update an admin account. The PIN must be 4–6 digits. Keep these values private; do not commit them to the repository.
@@ -34,6 +47,15 @@ To enable the admin tools on Render, set `APAAMAN_ADMIN_PHONE` and `APAAMAN_ADMI
 ## Deploy to Render
 
 The root `render.yaml` configures a Node web service in Frankfurt with a 1 GB persistent disk for the database and uploaded photos. Create a Blueprint in Render from this repository and review the service and disk charges before applying it. Set any admin bootstrap credentials in Render's private environment settings, not in this repository.
+
+### Automatic GitHub deployment
+
+Pushes to `main` trigger [the Render deploy workflow](.github/workflows/deploy-render.yml).
+
+1. In Render, open the Apaaman service and create a deploy hook.
+2. In GitHub, open **Settings → Secrets and variables → Actions**.
+3. Create a repository secret named `RENDER_DEPLOY_HOOK_URL` containing the deploy-hook URL.
+4. Push a commit to `main`; GitHub Actions will trigger the Render deployment.
 
 ## Install on mobile
 
