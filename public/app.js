@@ -39,6 +39,7 @@ let renderSeq = 0;        // guards against slow screens overwriting newer ones
 const market = { q: '', cat: '' };
 let peopleQ = '';
 let installPrompt = null;
+let googleScriptPromise = null;
 
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
@@ -339,9 +340,73 @@ async function render() {
 window.addEventListener('hashchange', render);
 
 // ------------------------------------------------------------ screens: login / register
+function loadGoogleIdentityServices() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (!googleScriptPromise) {
+    googleScriptPromise = new Promise((resolve, reject) => {
+      const script = h('script', { src: 'https://accounts.google.com/gsi/client', async: true, defer: true });
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Google sign-in could not be loaded.'));
+      document.head.append(script);
+    }).catch((error) => {
+      googleScriptPromise = null;
+      throw error;
+    });
+  }
+  return googleScriptPromise;
+}
+
+async function renderGoogleButton(container, onCredential, onError) {
+  try {
+    const { clientId } = await api('GET', '/api/auth/google/config');
+    if (!clientId || !container.isConnected) return false;
+    await loadGoogleIdentityServices();
+    if (!container.isConnected) return false;
+    window.google.accounts.id.initialize({
+      client_id: clientId,
+      callback: ({ credential }) => { void onCredential(credential); },
+    });
+    window.google.accounts.id.renderButton(container, {
+      theme: 'outline', size: 'large', shape: 'rectangular', text: 'continue_with',
+      width: Math.min(320, container.clientWidth || 320),
+    });
+    return true;
+  } catch (error) {
+    console.error('Google sign-in could not be initialized:', error);
+    onError(error);
+    return false;
+  }
+}
+
+async function completeLogin(response) {
+  saveSession(response);
+  if (me.pin_reset_required) {
+    location.hash = '#/change-pin';
+    return;
+  }
+  await loadConvs();
+  connectSocket();
+  if (location.hash === '#/chats') render(); else location.hash = '#/chats';
+}
+
+function authFrame(content) {
+  return h('div', { class: 'auth' },
+    h('div', { class: 'brand' },
+      h('img', { src: '/icon.svg', alt: '', width: 76, height: 76 }),
+      h('h1', {}, 'Apaaman'),
+      h('p', { class: 'muted' }, 'Chat, trade and travel with your village')),
+    content);
+}
+
 function renderAuth(mode) {
   const err = h('p', { class: 'error' });
   const login = mode === 'login';
+  const googleButton = h('div', { class: 'google-button' });
+  const googleStatus = h('p', { class: 'muted center small' });
+  const googleSection = h('div', { class: 'google-auth', hidden: true },
+    h('div', { class: 'google-divider' }, 'or'),
+    googleButton,
+    googleStatus);
   const inp = (name, attrs) => h('input', { name, ...attrs });
   const fields = login
     ? [
@@ -365,14 +430,7 @@ function renderAuth(mode) {
       btn.disabled = true;
       try {
         const body = Object.fromEntries(new FormData(form));
-        saveSession(await api('POST', login ? '/api/login' : '/api/register', body));
-        if (me.pin_reset_required) {
-          location.hash = '#/change-pin';
-          return;
-        }
-        await loadConvs();
-        connectSocket();
-        if (location.hash === '#/chats') render(); else location.hash = '#/chats';
+        await completeLogin(await api('POST', login ? '/api/login' : '/api/register', body));
       } catch (x) {
         err.textContent = x.message;
       } finally {
@@ -384,16 +442,68 @@ function renderAuth(mode) {
   login ? h('p', { class: 'forgot-link' }, h('a', { href: '#/forgot-pin' }, 'Forgot PIN?')) : null,
   err,
   h('button', { class: 'btn primary', type: 'submit' }, login ? 'Log in' : 'Create account'),
+  login ? googleSection : null,
   h('p', { class: 'muted center' }, login ? 'New here? ' : 'Already have an account? ',
     h('a', { href: '#', onclick: (e) => { e.preventDefault(); renderAuth(login ? 'register' : 'login'); } },
       login ? 'Create an account' : 'Log in')));
 
-  $app.replaceChildren(h('div', { class: 'auth' },
-    h('div', { class: 'brand' },
-      h('img', { src: '/icon.svg', alt: '', width: 76, height: 76 }),
-      h('h1', {}, 'Apaaman'),
-      h('p', { class: 'muted' }, 'Chat, trade and travel with your village')),
-    form));
+  $app.replaceChildren(authFrame(form));
+  if (login) {
+    void renderGoogleButton(googleButton, async (credential) => {
+      err.textContent = '';
+      googleStatus.textContent = '';
+      try {
+        const response = await api('POST', '/api/login/google', { credential });
+        if (response.needsProfile) {
+          renderGoogleSignup(credential, response);
+          return;
+        }
+        await completeLogin(response);
+      } catch (error) {
+        err.textContent = error.message;
+      }
+    }, (error) => {
+      if (!googleSection.isConnected) return;
+      googleSection.hidden = false;
+      googleStatus.textContent = `${error.message} Use phone and PIN instead.`;
+    }).then((initialized) => {
+      if (initialized && googleSection.isConnected) googleSection.hidden = false;
+    });
+  }
+}
+
+function renderGoogleSignup(credential, profile) {
+  const error = h('p', { class: 'error' });
+  const form = h('form', {
+    class: 'card auth-card',
+    onsubmit: async (event) => {
+      event.preventDefault();
+      error.textContent = '';
+      const button = form.querySelector('button[type=submit]');
+      button.disabled = true;
+      try {
+        const details = Object.fromEntries(new FormData(form));
+        await completeLogin(await api('POST', '/api/login/google', { credential, ...details }));
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        button.disabled = false;
+      }
+    },
+  },
+  h('p', { class: 'muted center' }, 'Finish setting up your account with ', profile.email),
+  field('Your name', h('input', { name: 'name', value: profile.name, required: true, maxlength: 40, autocomplete: 'name' })),
+  field('Phone number', h('input', { name: 'phone', type: 'tel', autocomplete: 'tel', required: true })),
+  field('Choose a 4–6 digit PIN', h('input', { name: 'pin', type: 'password', inputmode: 'numeric', maxlength: 6, minlength: 4, required: true, autocomplete: 'new-password' })),
+  field('What do you do? (farmer, teacher, shop…)', h('input', { name: 'role', maxlength: 40 })),
+  field('Your area or street', h('input', { name: 'area', maxlength: 40 })),
+  error,
+  h('button', { class: 'btn primary', type: 'submit' }, 'Create account'),
+  h('p', { class: 'muted center' }, h('a', {
+    href: '#',
+    onclick: (event) => { event.preventDefault(); renderAuth('login'); },
+  }, 'Back to log in')));
+  $app.replaceChildren(authFrame(form));
 }
 
 function renderForgotPin() {
@@ -1525,10 +1635,23 @@ async function renderMe(alive) {
   field('About you', h('textarea', { name: 'bio', rows: 3, maxlength: 300 }, me.bio)),
   h('button', { class: 'btn primary', type: 'submit' }, 'Save profile'));
 
+  const googleButton = h('div', { class: 'google-button' });
+  const googleStatus = h('p', { class: 'muted center small' });
+  const googleSection = me.email
+    ? h('div', { class: 'section' },
+      h('h3', {}, 'Google account'),
+      h('p', { class: 'muted' }, `Connected as ${me.email}`))
+    : h('div', { class: 'section' },
+      h('h3', {}, 'Connect Google'),
+      h('p', { class: 'muted' }, 'Link a verified Google email so you can sign in with Google next time.'),
+      googleButton,
+      googleStatus);
+
   layout('Me', h('div', { class: 'pad' },
     h('div', { class: 'profile' }, avatarBtn, h('h2', {}, me.name), h('div', { class: 'muted' }, me.phone)),
     navigator.standalone || matchMedia('(display-mode: standalone)').matches ? null : installBtn,
     form,
+    googleSection,
     me.is_admin
       ? h('a', { class: 'btn block', href: '#/admin' }, 'Admin: reset member PINs')
       : null,
@@ -1537,6 +1660,25 @@ async function renderMe(alive) {
         ? h('div', { class: 'grid' }, listings.map(listingCard))
         : h('p', { class: 'muted' }, 'You are not selling anything yet. ', h('a', { href: '#/sell' }, 'Sell something'))),
     h('button', { class: 'btn danger block', onclick: () => { if (confirm('Log out of Apaaman?')) logout(); } }, 'Log out')));
+
+  if (!me.email) {
+    void renderGoogleButton(googleButton, async (credential) => {
+      googleStatus.textContent = '';
+      try {
+        me = (await api('POST', '/api/me/link-google', { credential })).user;
+        toast('Google account connected.');
+        render();
+      } catch (error) {
+        googleStatus.textContent = error.message;
+      }
+    }, (error) => {
+      if (googleSection.isConnected) googleStatus.textContent = `${error.message} Try again later.`;
+    }).then((initialized) => {
+      if (!initialized && googleSection.isConnected && !googleStatus.textContent) {
+        googleStatus.textContent = 'Google sign-in is not configured on this server.';
+      }
+    });
+  }
 }
 
 // ------------------------------------------------------------ start

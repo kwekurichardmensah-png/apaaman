@@ -15,6 +15,25 @@ npm start
 
 Open http://localhost:3000.
 
+## Google sign-in
+
+Google sign-in is optional. To enable it, create a **Web application** OAuth client in Google Cloud Console and add the app's origins to its authorized JavaScript origins (for local development, `http://localhost:3000`; for the hosted app, `https://apaaman.site`).
+
+The easiest way to set the client ID is a `.env` file next to `server.js` (gitignored; `npm start` loads it automatically):
+
+```
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+```
+
+Alternatively, set it in the environment before starting the Node server:
+
+```powershell
+$env:GOOGLE_CLIENT_ID = 'your-client-id.apps.googleusercontent.com'
+npm start
+```
+
+Only the OAuth client ID is needed; do not put a client secret or service-account key in this app or commit credentials. New Google signups must provide a phone number and choose a 4–6 digit PIN. Existing phone/PIN users can connect a verified Google email from **Me**; after connecting, they can sign in using either method. Accounts are never linked merely because a signup provides an already-registered phone number.
+
 ## Python starter app
 
 The repository also includes a minimal FastAPI app:

@@ -252,6 +252,11 @@ textarea { resize: vertical; }
 .auth-card { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .auth-card[hidden] { display: none; }
 .forgot-link { text-align: right; margin: -4px 2px 0; font-size: 14px; }
+.google-auth[hidden] { display: none; }
+.google-auth { display: grid; justify-items: center; gap: 8px; }
+.google-divider { display: flex; align-items: center; gap: 12px; width: 100%; color: var(--muted); font-size: 13px; }
+.google-divider::before, .google-divider::after { content: ''; height: 1px; flex: 1; background: var(--line); }
+.google-button { display: flex; justify-content: center; min-height: 40px; }
 
 /* ---------- lists ---------- */
 .list { list-style: none; margin: 0; padding: 0; background: var(--card); }

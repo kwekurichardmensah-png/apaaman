@@ -6,9 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { Server } = require('socket.io');
+const { OAuth2Client } = require('google-auth-library');
 const db = require('./db');
 
 const PORT = Number(process.env.PORT) || 3000;
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+const googleClient = new OAuth2Client();
 const storageRoot = process.env.APAAMAN_STORAGE_DIR || __dirname;
 const UPLOAD_DIR = path.join(storageRoot, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -18,7 +21,7 @@ const COMMUNITY_SECTIONS = ['education', 'jobs', 'health', 'news'];
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
 const UPLOAD_RE = /^\/uploads\/[a-f0-9]{32}\.(jpg|png|webp|gif)$/;
 const USER_COLS = 'u.id, u.phone, u.name, u.role, u.area, u.bio, u.avatar, u.created_at';
-const AUTH_USER_COLS = `${USER_COLS}, u.pin_reset_required, u.is_admin`;
+const AUTH_USER_COLS = `${USER_COLS}, u.pin_reset_required, u.is_admin, u.email`;
 
 const app = express();
 const server = http.createServer(app);
@@ -84,6 +87,30 @@ function startSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
   db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', token, userId, Date.now());
   return { token, user: getUser(userId, true) };
+}
+
+async function verifyGoogleIdentity(credential) {
+  if (!GOOGLE_CLIENT_ID) fail('Google sign-in is not configured on this server.', 503);
+  if (typeof credential !== 'string' || credential.length > 10000) {
+    fail('Google sign-in could not be verified. Please try again.', 401);
+  }
+
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: GOOGLE_CLIENT_ID });
+    payload = ticket.getPayload();
+  } catch (error) {
+    console.warn('Google ID token verification failed:', error.message);
+    fail('Google sign-in could not be verified. Please try again.', 401);
+  }
+  if (!payload?.sub || !payload.email || payload.email_verified !== true) {
+    fail('Use a Google account with a verified email address.', 401);
+  }
+  return {
+    sub: payload.sub,
+    email: payload.email.trim().toLowerCase(),
+    name: text(payload.name, 40),
+  };
 }
 
 // Simple protection against guessing PINs: 5 wrong tries locks the number for 5 minutes.
@@ -261,6 +288,53 @@ app.post('/api/register', handle((req) => {
   return startSession(Number(r.lastInsertRowid));
 }));
 
+app.get('/api/auth/google/config', handle(() => ({ clientId: GOOGLE_CLIENT_ID || null })));
+
+app.post('/api/login/google', async (req, res, next) => {
+  try {
+    const identity = await verifyGoogleIdentity(req.body?.credential);
+    const account = db.transaction(() => {
+      const linked = db.get('SELECT id FROM users WHERE google_sub = ?', identity.sub);
+      if (linked) return { userId: linked.id };
+
+      const emailAccount = db.get(
+        'SELECT id, google_sub FROM users WHERE email = ? COLLATE NOCASE', identity.email);
+      if (emailAccount) {
+        if (emailAccount.google_sub && emailAccount.google_sub !== identity.sub) {
+          fail('This email is linked to a different Google account. Contact an administrator.', 409);
+        }
+        db.run('UPDATE users SET google_sub = ? WHERE id = ?', identity.sub, emailAccount.id);
+        return { userId: emailAccount.id };
+      }
+
+      const phone = normPhone(req.body?.phone);
+      if (!phone) return { needsProfile: true };
+      if (phone.replace(/\D/g, '').length < 6) fail('Please enter a valid phone number.');
+      const name = text(req.body?.name || identity.name, 40);
+      const pin = String(req.body?.pin ?? '');
+      if (!name) fail('Please enter your name.');
+      if (!/^\d{4,6}$/.test(pin)) fail('Your PIN must be 4 to 6 digits.');
+      if (db.get('SELECT id FROM users WHERE phone = ?', phone)) {
+        fail('This phone number is already registered. Log in with your phone and PIN, then connect Google from Me.', 409);
+      }
+      const salt = crypto.randomBytes(16).toString('hex');
+      const created = db.run(
+        `INSERT INTO users (phone, name, pin_hash, salt, role, area, email, google_sub, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        phone, name, hashPin(pin, salt), salt, text(req.body?.role, 40), text(req.body?.area, 40),
+        identity.email, identity.sub, Date.now());
+      return { userId: Number(created.lastInsertRowid) };
+    });
+
+    if (account.needsProfile) {
+      return res.json({ needsProfile: true, email: identity.email, name: identity.name });
+    }
+    return res.json(startSession(account.userId));
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post('/api/login', handle((req) => {
   const phone = normPhone(req.body.phone);
   const pin = String(req.body.pin ?? '');
@@ -278,6 +352,32 @@ app.post('/api/logout', auth, handle((req) => {
 }));
 
 app.get('/api/me', auth, handle((req) => ({ user: req.user })));
+
+app.post('/api/me/link-google', auth, async (req, res, next) => {
+  try {
+    const identity = await verifyGoogleIdentity(req.body?.credential);
+    db.transaction(() => {
+      const linkedSub = db.get('SELECT id FROM users WHERE google_sub = ?', identity.sub);
+      if (linkedSub && linkedSub.id !== req.user.id) {
+        fail('This Google account is already linked to another Apaaman account.', 409);
+      }
+      const emailOwner = db.get(
+        'SELECT id FROM users WHERE email = ? COLLATE NOCASE', identity.email);
+      if (emailOwner && emailOwner.id !== req.user.id) {
+        fail('This verified email is already used by another Apaaman account.', 409);
+      }
+      const current = db.get('SELECT google_sub FROM users WHERE id = ?', req.user.id);
+      if (current.google_sub && current.google_sub !== identity.sub) {
+        fail('A different Google account is already linked to this Apaaman account.', 409);
+      }
+      db.run('UPDATE users SET email = ?, google_sub = ? WHERE id = ?',
+        identity.email, identity.sub, req.user.id);
+    });
+    return res.json({ user: getUser(req.user.id, true) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post('/api/me/change-pin', auth, handle((req) => {
   const currentPin = String(req.body?.currentPin ?? '');

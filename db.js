@@ -112,6 +112,18 @@ if (!userColumns.some((column) => column.name === 'pin_reset_required')) {
 if (!userColumns.some((column) => column.name === 'is_admin')) {
   db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
 }
+if (!userColumns.some((column) => column.name === 'email')) {
+  db.exec('ALTER TABLE users ADD COLUMN email TEXT');
+}
+if (!userColumns.some((column) => column.name === 'google_sub')) {
+  db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
+}
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)
+    WHERE email IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)
+    WHERE google_sub IS NOT NULL;
+`);
 
 const adminPhone = process.env.APAAMAN_ADMIN_PHONE?.replace(/[^\d+]/g, '').slice(0, 20);
 const adminPin = process.env.APAAMAN_ADMIN_PIN;
