@@ -11,6 +11,7 @@ const db = require('./db');
 
 const PORT = Number(process.env.PORT) || 3000;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || '';
 const googleClient = new OAuth2Client();
 const storageRoot = process.env.APAAMAN_STORAGE_DIR || __dirname;
 const UPLOAD_DIR = path.join(storageRoot, 'uploads');
@@ -289,6 +290,47 @@ app.post('/api/register', handle((req) => {
 }));
 
 app.get('/api/auth/google/config', handle(() => ({ clientId: GOOGLE_CLIENT_ID || null })));
+
+app.post('/api/auth/google/reset-pin', async (req, res, next) => {
+  try {
+    const identity = await verifyGoogleIdentity(req.body?.credential);
+    const newPin = String(req.body?.newPin ?? '');
+    if (!/^\d{4,6}$/.test(newPin)) fail('Your new PIN must be 4 to 6 digits.');
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const token = crypto.randomBytes(32).toString('hex');
+    const createdAt = Date.now();
+    const userId = db.transaction(() => {
+      let account = db.get('SELECT id FROM users WHERE google_sub = ?', identity.sub);
+      if (!account) {
+        account = db.get(
+          'SELECT id, google_sub FROM users WHERE email = ? COLLATE NOCASE', identity.email);
+        if (account?.google_sub && account.google_sub !== identity.sub) {
+          fail('This Google account is not linked to the account that owns this email.', 409);
+        }
+        if (account) {
+          db.run('UPDATE users SET google_sub = ? WHERE id = ?', identity.sub, account.id);
+        }
+      }
+      if (!account) {
+        fail('This Google account is not linked to an Apaaman account. Contact an administrator for help.', 404);
+      }
+
+      db.run(
+        'UPDATE users SET pin_hash = ?, salt = ?, pin_reset_required = 0 WHERE id = ?',
+        hashPin(newPin, salt), salt, account.id);
+      db.run('DELETE FROM sessions WHERE user_id = ?', account.id);
+      db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)',
+        token, account.id, createdAt);
+      return account.id;
+    });
+
+    io.in(`user:${userId}`).disconnectSockets(true);
+    return res.json({ token, user: getUser(userId, true) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.post('/api/login/google', async (req, res, next) => {
   try {
@@ -634,6 +676,100 @@ app.post('/api/community/:section', auth, handle((req) => {
     section, req.user.id, title, body, organization, area, link, Date.now());
   return { post: db.get(`${COMMUNITY_POST_SELECT} WHERE p.id = ?`, Number(result.lastInsertRowid)) };
 }));
+
+async function tmdbRequest(endpoint, params = {}) {
+  if (!TMDB_API_KEY) {
+    const error = new Error('Entertainment is not configured on this server.');
+    error.status = 503;
+    throw error;
+  }
+  const url = new URL(`https://api.themoviedb.org/3${endpoint}`);
+  url.searchParams.set('api_key', TMDB_API_KEY);
+  url.searchParams.set('language', 'en-US');
+  url.searchParams.set('include_adult', 'false');
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') url.searchParams.set(key, String(value));
+  }
+  const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(`TMDB returned ${response.status}`);
+  return response.json();
+}
+
+app.get('/api/entertainment/trending', auth, async (req, res, next) => {
+  try {
+    const data = await tmdbRequest('/trending/movie/day');
+    res.json({
+      titles: data.results.filter((item) => item.poster_path).slice(0, 18).map((item) => ({
+        tmdbId: item.id,
+        mediaType: 'movie',
+        title: item.title,
+        year: (item.release_date || '').slice(0, 4),
+        rating: item.vote_average ? `${item.vote_average.toFixed(1)}★` : 'NR',
+        overview: item.overview || 'No description is available.',
+        poster: `https://image.tmdb.org/t/p/w500${item.poster_path}`,
+      })),
+    });
+  } catch (error) {
+    next(error.status ? error : new Error('Entertainment data is temporarily unavailable.'));
+  }
+});
+
+app.get('/api/entertainment/search', auth, async (req, res, next) => {
+  try {
+    const query = text(req.query.q, 100);
+    if (query.length < 2) return res.json({ titles: [] });
+    const data = await tmdbRequest('/search/multi', { query });
+    res.json({
+      titles: data.results
+        .filter((item) => (item.media_type === 'movie' || item.media_type === 'tv') && item.poster_path)
+        .slice(0, 18)
+        .map((item) => ({
+          tmdbId: item.id,
+          mediaType: item.media_type,
+          title: item.title || item.name,
+          year: (item.release_date || item.first_air_date || '').slice(0, 4),
+          rating: item.vote_average ? `${item.vote_average.toFixed(1)}★` : 'NR',
+          overview: item.overview || 'No description is available.',
+          poster: `https://image.tmdb.org/t/p/w500${item.poster_path}`,
+        })),
+    });
+  } catch (error) {
+    next(error.status ? error : new Error('Entertainment search is temporarily unavailable.'));
+  }
+});
+
+app.get('/api/entertainment/title/:mediaType/:tmdbId', auth, async (req, res, next) => {
+  try {
+    const mediaType = req.params.mediaType === 'tv' ? 'tv' : 'movie';
+    const tmdbId = Number(req.params.tmdbId);
+    if (!Number.isSafeInteger(tmdbId) || tmdbId < 1) {
+      return res.status(400).json({ error: 'Title not found.' });
+    }
+    const [details, providerData] = await Promise.all([
+      tmdbRequest(`/${mediaType}/${tmdbId}`, { append_to_response: 'videos,watch/providers' }),
+      tmdbRequest(`/${mediaType}/${tmdbId}/watch/providers`),
+    ]);
+    const video = (details.videos?.results || [])
+      .filter((item) => item.site === 'YouTube')
+      .sort((a, b) => Number(b.official) - Number(a.official))
+      .find((item) => item.type === 'Trailer' || item.type === 'Teaser');
+    const provider = providerData.results?.US;
+    const providers = [
+      ...(provider?.flatrate || []),
+      ...(provider?.rent || []),
+      ...(provider?.buy || []),
+    ].map((item) => item.provider_name)
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .slice(0, 6);
+    res.json({
+      trailerKey: video?.key || null,
+      watchUrl: provider?.link || `https://www.themoviedb.org/${mediaType}/${tmdbId}/watch`,
+      providers,
+    });
+  } catch (error) {
+    next(error.status ? error : new Error('Title details are temporarily unavailable.'));
+  }
+});
 
 app.delete('/api/community/:id', auth, handle((req) => {
   const id = Number(req.params.id);

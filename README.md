@@ -17,20 +17,30 @@ Open http://localhost:3000.
 
 ## Google sign-in
 
-Google sign-in is optional. To enable it, create a **Web application** OAuth client in Google Cloud Console and add the app's origins to its authorized JavaScript origins (for local development, `http://localhost:3000`; for the hosted app, `https://apaaman.site`).
+Google sign-in is optional. To enable it, create a **Web application** OAuth client in Google Cloud Console and add each app origin to that same client's **Authorized JavaScript origins** (origins must match exactly; do not include a path):
+
+- `http://localhost:3000`
+- `http://127.0.0.1:3000`
+- `https://apaaman.site`
+
+If the browser reports “The given origin is not allowed for the given client ID,” add the origin shown in the browser's address bar to the OAuth client configured below. Confirm that you edited the same client ID used by this server.
 
 The easiest way to set the client ID is a `.env` file next to `server.js` (gitignored; `npm start` loads it automatically):
 
 ```
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+TMDB_API_KEY=your-tmdb-api-key
 ```
 
 Alternatively, set it in the environment before starting the Node server:
 
 ```powershell
 $env:GOOGLE_CLIENT_ID = 'your-client-id.apps.googleusercontent.com'
+$env:TMDB_API_KEY = 'your-tmdb-api-key'
 npm start
 ```
+
+The Entertainment section uses the TMDB API for movie search, trending titles, trailers, and legal watch-provider links. Set `TMDB_API_KEY` in `.env` (or the server environment) to enable it. Keep the key private and never commit it. TMDB does not provide full movie streams.
 
 Only the OAuth client ID is needed; do not put a client secret or service-account key in this app or commit credentials. New Google signups must provide a phone number and choose a 4–6 digit PIN. Existing phone/PIN users can connect a verified Google email from **Me**; after connecting, they can sign in using either method. Accounts are never linked merely because a signup provides an already-registered phone number.
 
@@ -55,11 +65,11 @@ The SQLite database and uploaded images are stored locally in `data/` and `uploa
 
 ## Community sections
 
-The Dashboard links to Education, Jobs, Health, and News. Administrators curate Education and Health resources; signed-in members can post job openings and community updates. Resource links must use HTTPS. Members can remove their own posts, and administrators can remove any post.
+The Dashboard links to Education, Jobs, Health, News, and Entertainment. Administrators curate Education and Health resources; signed-in members can post job openings and community updates. Resource links must use HTTPS. Members can remove their own posts, and administrators can remove any post.
 
-## Admin-assisted PIN recovery
+## PIN recovery
 
-Users who forget their PIN must contact a community administrator through a trusted channel. The administrator can search for the account and issue a random temporary PIN; the user must change it before accessing the app. Administrators should independently verify the account holder before resetting a PIN and share temporary PINs privately.
+Users who connected Google to their Apaaman profile can use **Forgot PIN?** on the login screen to verify that Google account and set a new PIN. This signs them in and revokes their other sessions. Users without a connected Google account must contact a community administrator through a trusted channel. The administrator can search for the account and issue a random temporary PIN; the user must change it before accessing the app. Administrators should independently verify the account holder before resetting a PIN and share temporary PINs privately.
 
 The source code and Android APK releases are hosted on GitHub. Run the web app locally with the commands above; no cloud deployment is configured.
 

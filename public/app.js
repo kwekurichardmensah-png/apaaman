@@ -242,7 +242,7 @@ function route() {
   return { name: name || 'chats', param };
 }
 
-const TAB_FOR = { dashboard: 'dashboard', education: 'dashboard', jobs: 'dashboard', health: 'dashboard', news: 'dashboard', newcommunity: 'dashboard', chats: 'chats', chat: 'chats', newgroup: 'chats', market: 'market', listing: 'market', sell: 'market', rides: 'rides', ride: 'rides', newride: 'rides', people: 'people', person: 'people', me: 'dashboard', admin: 'dashboard', 'change-pin': 'dashboard' };
+const TAB_FOR = { dashboard: 'dashboard', entertainment: 'dashboard', education: 'dashboard', jobs: 'dashboard', health: 'dashboard', news: 'dashboard', newcommunity: 'dashboard', chats: 'chats', chat: 'chats', newgroup: 'chats', market: 'market', listing: 'market', sell: 'market', rides: 'rides', ride: 'rides', newride: 'rides', people: 'people', person: 'people', me: 'dashboard', admin: 'dashboard', 'change-pin': 'dashboard' };
 
 function bottomNav() {
   const active = TAB_FOR[route().name] || 'chats';
@@ -309,6 +309,7 @@ async function render() {
     const id = Number(param);
     switch (name) {
       case 'dashboard': return await renderDashboard(alive);
+      case 'entertainment': return await renderEntertainment(alive);
       case 'education':
       case 'jobs':
       case 'health':
@@ -507,10 +508,74 @@ function renderGoogleSignup(credential, profile) {
 }
 
 function renderForgotPin() {
+  let credential = null;
+  const googleButton = h('div', { class: 'google-button' });
+  const googleStatus = h('p', { class: 'muted center small' });
+  const error = h('p', { class: 'error' });
+  const newPin = h('input', {
+    name: 'newPin', type: 'password', inputmode: 'numeric',
+    autocomplete: 'new-password', required: true, minlength: 4, maxlength: 6,
+  });
+  const confirmPin = h('input', {
+    name: 'confirmPin', type: 'password', inputmode: 'numeric',
+    autocomplete: 'new-password', required: true, minlength: 4, maxlength: 6,
+  });
+  const submitButton = h('button', {
+    class: 'btn primary', type: 'submit', disabled: true,
+  }, 'Reset PIN and sign in');
+  const form = h('form', {
+    class: 'card auth-card',
+    hidden: true,
+    onsubmit: async (event) => {
+      event.preventDefault();
+      error.textContent = '';
+      submitButton.disabled = true;
+      try {
+        if (!credential) throw new Error('Verify your Google account first.');
+        const values = Object.fromEntries(new FormData(form));
+        if (values.newPin !== values.confirmPin) throw new Error('The PINs do not match.');
+        const response = await api('POST', '/api/auth/google/reset-pin', {
+          credential,
+          newPin: values.newPin,
+        });
+        credential = null;
+        await completeLogin(response);
+        toast('PIN reset. You are signed in.');
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        submitButton.disabled = !credential;
+      }
+    },
+  },
+  field('Choose a new 4–6 digit PIN', newPin),
+  field('Confirm new PIN', confirmPin),
+  error,
+  submitButton);
+
   layout('Forgot PIN?', h('div', { class: 'auth pad' },
-    h('p', { class: 'muted' }, 'PIN resets are handled by a community administrator. Contact an administrator using a trusted channel and give them the phone number on your Apaaman account. They can issue a temporary PIN, which you must change after signing in.'),
+    h('p', { class: 'muted' }, 'Verify with the Google account connected to your Apaaman profile. You can then set a new PIN. If you have not connected Google, contact a community administrator for help.'),
+    googleButton,
+    googleStatus,
+    form,
     h('p', { class: 'center small' }, h('a', { href: '#/login' }, 'Back to log in'))),
   { back: '#/login', nav: false });
+
+  void renderGoogleButton(googleButton, (value) => {
+    credential = value;
+    googleStatus.textContent = 'Google verified. Set a new PIN below.';
+    form.hidden = false;
+    submitButton.disabled = false;
+    newPin.focus();
+  }, (e) => {
+    if (googleButton.isConnected) {
+      googleStatus.textContent = `${e.message} Contact an administrator if Google sign-in is unavailable.`;
+    }
+  }).then((initialized) => {
+    if (!initialized && googleButton.isConnected && !googleStatus.textContent) {
+      googleStatus.textContent = 'Google sign-in is not configured on this server. Contact an administrator for help.';
+    }
+  });
 }
 
 function renderChangePin() {
@@ -694,8 +759,104 @@ async function renderDashboard(alive) {
         action('📚', 'Education', '#/education'),
         action('💼', 'Jobs', '#/jobs'),
         action('🩺', 'Health', '#/health'),
-        action('📰', 'News', '#/news'))));
+        action('📰', 'News', '#/news'),
+        action('🎬', 'Entertainment', '#/entertainment'))));
   layout('Dashboard', content);
+}
+
+async function renderEntertainment(alive) {
+  const state = { titles: [], searchTimer: null };
+  const search = h('input', {
+    class: 'entertainment-search',
+    type: 'search',
+    placeholder: 'Search movies and TV shows',
+    'aria-label': 'Search movies and TV shows',
+  });
+  const grid = h('div', { class: 'entertainment-grid' });
+  const status = h('p', { class: 'muted entertainment-status' }, 'Loading popular titles…');
+
+  function openTitle(item) {
+    const backdrop = h('div', { class: 'entertainment-backdrop' });
+    const player = h('div', { class: 'entertainment-player', role: 'dialog', 'aria-modal': 'true' });
+    const close = h('button', { class: 'entertainment-close', type: 'button', 'aria-label': 'Close' }, '×');
+    const heading = h('h2', {}, item.title);
+    const overview = h('p', { class: 'muted' }, item.overview);
+    const frame = h('div', { class: 'entertainment-trailer' }, h('p', { class: 'muted' }, 'Loading trailer…'));
+    const actions = h('div', { class: 'entertainment-player-actions' });
+    player.append(close, heading, frame, overview, actions);
+    backdrop.append(player);
+    document.body.append(backdrop);
+    close.onclick = () => backdrop.remove();
+    backdrop.onclick = (event) => { if (event.target === backdrop) backdrop.remove(); };
+
+    fetch(`/api/entertainment/title/${item.mediaType}/${item.tmdbId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(async (response) => {
+      if (!response.ok) throw new Error((await response.json()).error || 'Title details failed');
+      return response.json();
+    }).then((details) => {
+      frame.replaceChildren(details.trailerKey
+        ? h('iframe', {
+            class: 'entertainment-iframe',
+            src: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(details.trailerKey)}`,
+            title: `${item.title} trailer`,
+            allow: 'encrypted-media; picture-in-picture',
+            allowfullscreen: 'true',
+          })
+        : h('p', { class: 'muted' }, 'No official trailer was found.'));
+      actions.append(h('a', {
+        class: 'btn primary',
+        href: details.watchUrl,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      }, details.providers.length ? `Watch on ${details.providers.slice(0, 3).join(', ')}` : 'View watch options'));
+    }).catch((error) => frame.replaceChildren(h('p', { class: 'muted' }, error.message)));
+  }
+
+  function renderTitles(titles) {
+    state.titles = titles;
+    grid.replaceChildren(...titles.map((item) => {
+      const card = h('button', { class: 'entertainment-card', type: 'button' },
+        h('img', { src: item.poster, alt: '', loading: 'lazy' }),
+        h('span', { class: 'entertainment-card-title' }, item.title),
+        h('span', { class: 'entertainment-card-meta' }, [item.year, item.rating].filter(Boolean).join(' · ')));
+      card.onclick = () => openTitle(item);
+      return card;
+    }));
+    status.textContent = titles.length ? '' : 'No matching titles found.';
+  }
+
+  search.oninput = () => {
+    clearTimeout(state.searchTimer);
+    const query = search.value.trim();
+    state.searchTimer = setTimeout(async () => {
+      if (!alive()) return;
+      status.textContent = query ? 'Searching TMDB…' : 'Loading popular titles…';
+      try {
+        const endpoint = query
+          ? `/api/entertainment/search?q=${encodeURIComponent(query)}`
+          : '/api/entertainment/trending';
+        const data = await api('GET', endpoint);
+        if (!alive()) return;
+        renderTitles(data.titles);
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }, query ? 350 : 0);
+  };
+
+  const content = h('div', { class: 'entertainment-page' },
+    h('section', { class: 'card entertainment-intro' },
+      h('h2', {}, 'Entertainment'),
+      h('p', { class: 'muted' }, 'Search TMDB movies and TV shows, watch official trailers, and find legal viewing options.')),
+    search,
+    status,
+    grid);
+  layout('Entertainment', content, { back: '#/dashboard' });
+
+  api('GET', '/api/entertainment/trending').then((data) => {
+    if (alive()) renderTitles(data.titles);
+  }).catch((error) => { if (alive()) status.textContent = error.message; });
 }
 
 function communityPostCard(section, post) {
