@@ -455,10 +455,6 @@ function renderAuth(mode) {
       googleStatus.textContent = '';
       try {
         const response = await api('POST', '/api/login/google', { credential });
-        if (response.needsProfile) {
-          renderGoogleSignup(credential, response);
-          return;
-        }
         await completeLogin(response);
       } catch (error) {
         err.textContent = error.message;
@@ -471,40 +467,6 @@ function renderAuth(mode) {
       if (initialized && googleSection.isConnected) googleSection.hidden = false;
     });
   }
-}
-
-function renderGoogleSignup(credential, profile) {
-  const error = h('p', { class: 'error' });
-  const form = h('form', {
-    class: 'card auth-card',
-    onsubmit: async (event) => {
-      event.preventDefault();
-      error.textContent = '';
-      const button = form.querySelector('button[type=submit]');
-      button.disabled = true;
-      try {
-        const details = Object.fromEntries(new FormData(form));
-        await completeLogin(await api('POST', '/api/login/google', { credential, ...details }));
-      } catch (e) {
-        error.textContent = e.message;
-      } finally {
-        button.disabled = false;
-      }
-    },
-  },
-  h('p', { class: 'muted center' }, 'Finish setting up your account with ', profile.email),
-  field('Your name', h('input', { name: 'name', value: profile.name, required: true, maxlength: 40, autocomplete: 'name' })),
-  field('Phone number', h('input', { name: 'phone', type: 'tel', autocomplete: 'tel', required: true })),
-  field('Choose a 4–6 digit PIN', h('input', { name: 'pin', type: 'password', inputmode: 'numeric', maxlength: 6, minlength: 4, required: true, autocomplete: 'new-password' })),
-  field('What do you do? (farmer, teacher, shop…)', h('input', { name: 'role', maxlength: 40 })),
-  field('Your area or street', h('input', { name: 'area', maxlength: 40 })),
-  error,
-  h('button', { class: 'btn primary', type: 'submit' }, 'Create account'),
-  h('p', { class: 'muted center' }, h('a', {
-    href: '#',
-    onclick: (event) => { event.preventDefault(); renderAuth('login'); },
-  }, 'Back to log in')));
-  $app.replaceChildren(authFrame(form));
 }
 
 function renderForgotPin() {
@@ -667,6 +629,7 @@ function renderAdminUsers(alive) {
     const result = h('p', { class: 'muted small', role: 'status' });
     const button = h('button', {
       class: 'btn danger small',
+      disabled: !user.phone,
       onclick: safe(async () => {
         if (!confirm(`Reset the PIN for ${user.name} (${user.phone})? Verify their identity first.`)) return;
         button.disabled = true;
@@ -678,7 +641,7 @@ function renderAdminUsers(alive) {
           button.disabled = false;
         }
       }),
-    }, 'Reset PIN');
+    }, user.phone ? 'Reset PIN' : 'No phone login');
     return h('li', { class: 'admin-account' },
       h('div', { class: 'row-top' },
         h('strong', {}, user.name),
@@ -1741,7 +1704,7 @@ async function renderPerson(id, alive) {
     u.bio ? h('p', { class: 'desc' }, u.bio) : null,
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: safe(() => messageUser(u.id)) }, '💬 Message'),
-      h('a', { class: 'btn', href: `tel:${u.phone}` }, '📞 Call')),
+      u.phone ? h('a', { class: 'btn', href: `tel:${u.phone}` }, '📞 Call') : null),
     listings.length ? h('div', { class: 'section' }, h('h3', {}, 'Selling'), h('div', { class: 'grid' }, listings.map(listingCard))) : null)),
   { back: '#/people' });
 }
@@ -1808,11 +1771,29 @@ async function renderMe(alive) {
       googleButton,
       googleStatus);
 
+  const phoneLoginSetup = me.phone ? null : h('section', { class: 'section' },
+    h('h3', {}, 'Optional phone and PIN login'),
+    h('p', { class: 'muted small' }, 'You can add a phone number and PIN later. Your Google sign-in works without them.'),
+    h('form', {
+      class: 'form',
+      onsubmit: safe(async (event) => {
+        event.preventDefault();
+        const values = Object.fromEntries(new FormData(event.currentTarget));
+        me = (await api('POST', '/api/me/phone-login', values)).user;
+        toast('Phone login added.');
+        render();
+      }),
+    },
+    field('Phone number', h('input', { name: 'phone', type: 'tel', autocomplete: 'tel', required: true })),
+    field('Choose a 4–6 digit PIN', h('input', { name: 'pin', type: 'password', inputmode: 'numeric', minlength: 4, maxlength: 6, autocomplete: 'new-password', required: true })),
+    h('button', { class: 'btn', type: 'submit' }, 'Add phone login')));
+
   layout('Me', h('div', { class: 'pad' },
-    h('div', { class: 'profile' }, avatarBtn, h('h2', {}, me.name), h('div', { class: 'muted' }, me.phone)),
+    h('div', { class: 'profile' }, avatarBtn, h('h2', {}, me.name), h('div', { class: 'muted' }, me.phone || me.email)),
     navigator.standalone || matchMedia('(display-mode: standalone)').matches ? null : installBtn,
     form,
     googleSection,
+    phoneLoginSetup,
     me.is_admin
       ? h('a', { class: 'btn block', href: '#/admin' }, 'Admin: reset member PINs')
       : null,

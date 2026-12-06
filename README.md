@@ -42,7 +42,7 @@ npm start
 
 The Entertainment section uses the TMDB API for movie search, trending titles, trailers, and legal watch-provider links. Set `TMDB_API_KEY` in `.env` (or the server environment) to enable it. Keep the key private and never commit it. TMDB does not provide full movie streams.
 
-Only the OAuth client ID is needed; do not put a client secret or service-account key in this app or commit credentials. New Google signups must provide a phone number and choose a 4–6 digit PIN. Existing phone/PIN users can connect a verified Google email from **Me**; after connecting, they can sign in using either method. Accounts are never linked merely because a signup provides an already-registered phone number.
+Only the OAuth client ID is needed; do not put a client secret or service-account key in this app or commit credentials. New Google signups create an account immediately using the verified Google name and email. A phone number and PIN can be added later from **Me**; until then, phone/PIN login and phone-call links are unavailable. Existing phone/PIN users can connect a verified Google email from **Me**; after connecting, they can sign in using either method. Accounts are never linked merely because a signup provides an already-registered phone number.
 
 ## Python starter app
 

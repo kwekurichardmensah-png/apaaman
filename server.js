@@ -218,8 +218,9 @@ app.get('/api/admin/users', auth, requireAdmin, handle((req) => {
 app.post('/api/admin/users/:id/reset-pin', auth, requireAdmin, handle((req) => {
   const userId = Number(req.params.id);
   if (!Number.isSafeInteger(userId) || userId < 1) fail('Account not found.', 404);
-  const user = db.get('SELECT id FROM users WHERE id = ?', userId);
+  const user = db.get('SELECT id, phone FROM users WHERE id = ?', userId);
   if (!user) fail('Account not found.', 404);
+  if (!user.phone) fail('This account has no phone login. The member can add one from profile settings.', 400);
   if (user.id === req.user.id) fail('Use your profile to change your own PIN.', 400);
 
   const temporaryPin = String(crypto.randomInt(100000, 1000000));
@@ -301,10 +302,10 @@ app.post('/api/auth/google/reset-pin', async (req, res, next) => {
     const token = crypto.randomBytes(32).toString('hex');
     const createdAt = Date.now();
     const userId = db.transaction(() => {
-      let account = db.get('SELECT id FROM users WHERE google_sub = ?', identity.sub);
+      let account = db.get('SELECT id, phone FROM users WHERE google_sub = ?', identity.sub);
       if (!account) {
         account = db.get(
-          'SELECT id, google_sub FROM users WHERE email = ? COLLATE NOCASE', identity.email);
+          'SELECT id, google_sub, phone FROM users WHERE email = ? COLLATE NOCASE', identity.email);
         if (account?.google_sub && account.google_sub !== identity.sub) {
           fail('This Google account is not linked to the account that owns this email.', 409);
         }
@@ -314,6 +315,9 @@ app.post('/api/auth/google/reset-pin', async (req, res, next) => {
       }
       if (!account) {
         fail('This Google account is not linked to an Apaaman account. Contact an administrator for help.', 404);
+      }
+      if (!account.phone) {
+        fail('This account has no phone login. Add one from profile settings after signing in with Google.', 400);
       }
 
       db.run(
@@ -349,28 +353,14 @@ app.post('/api/login/google', async (req, res, next) => {
         return { userId: emailAccount.id };
       }
 
-      const phone = normPhone(req.body?.phone);
-      if (!phone) return { needsProfile: true };
-      if (phone.replace(/\D/g, '').length < 6) fail('Please enter a valid phone number.');
-      const name = text(req.body?.name || identity.name, 40);
-      const pin = String(req.body?.pin ?? '');
-      if (!name) fail('Please enter your name.');
-      if (!/^\d{4,6}$/.test(pin)) fail('Your PIN must be 4 to 6 digits.');
-      if (db.get('SELECT id FROM users WHERE phone = ?', phone)) {
-        fail('This phone number is already registered. Log in with your phone and PIN, then connect Google from Me.', 409);
-      }
-      const salt = crypto.randomBytes(16).toString('hex');
+      const name = text(identity.name || identity.email.split('@')[0], 40) || 'Apaaman member';
       const created = db.run(
-        `INSERT INTO users (phone, name, pin_hash, salt, role, area, email, google_sub, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        phone, name, hashPin(pin, salt), salt, text(req.body?.role, 40), text(req.body?.area, 40),
-        identity.email, identity.sub, Date.now());
+        `INSERT INTO users (name, email, google_sub, created_at)
+         VALUES (?, ?, ?, ?)`,
+        name, identity.email, identity.sub, Date.now());
       return { userId: Number(created.lastInsertRowid) };
     });
 
-    if (account.needsProfile) {
-      return res.json({ needsProfile: true, email: identity.email, name: identity.name });
-    }
     return res.json(startSession(account.userId));
   } catch (error) {
     next(error);
@@ -421,6 +411,22 @@ app.post('/api/me/link-google', auth, async (req, res, next) => {
   }
 });
 
+app.post('/api/me/phone-login', auth, handle((req) => {
+  if (req.user.phone) fail('Phone login is already set up for this account.', 409);
+  const phone = normPhone(req.body?.phone);
+  const pin = String(req.body?.pin ?? '');
+  if (phone.replace(/\D/g, '').length < 6) fail('Please enter a valid phone number.');
+  if (!/^\d{4,6}$/.test(pin)) fail('Your PIN must be 4 to 6 digits.');
+  if (db.get('SELECT id FROM users WHERE phone = ?', phone)) {
+    fail('This phone number is already registered.', 409);
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  db.run(
+    'UPDATE users SET phone = ?, pin_hash = ?, salt = ?, pin_reset_required = 0 WHERE id = ?',
+    phone, hashPin(pin, salt), salt, req.user.id);
+  return { user: getUser(req.user.id, true) };
+}));
+
 app.post('/api/me/change-pin', auth, handle((req) => {
   const currentPin = String(req.body?.currentPin ?? '');
   const newPin = String(req.body?.newPin ?? '');
@@ -429,6 +435,9 @@ app.post('/api/me/change-pin', auth, handle((req) => {
   if (currentPin === newPin) fail('Choose a different PIN.');
 
   const account = db.get('SELECT pin_hash, salt FROM users WHERE id = ?', req.user.id);
+  if (!account?.pin_hash || !account.salt) {
+    fail('This account does not have a phone login yet. Add one from profile settings.', 400);
+  }
   if (!pinMatches(currentPin, account.salt, account.pin_hash)) fail('Your current PIN is incorrect.');
 
   const salt = crypto.randomBytes(16).toString('hex');

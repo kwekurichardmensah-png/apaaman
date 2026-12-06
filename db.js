@@ -17,10 +17,10 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS users (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone      TEXT NOT NULL UNIQUE,
+    phone      TEXT UNIQUE,
     name       TEXT NOT NULL,
-    pin_hash   TEXT NOT NULL,
-    salt       TEXT NOT NULL,
+    pin_hash   TEXT,
+    salt       TEXT,
     pin_reset_required INTEGER NOT NULL DEFAULT 0,
     is_admin   INTEGER NOT NULL DEFAULT 0,
     role       TEXT NOT NULL DEFAULT '',
@@ -118,6 +118,49 @@ if (!userColumns.some((column) => column.name === 'email')) {
 if (!userColumns.some((column) => column.name === 'google_sub')) {
   db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
 }
+
+const currentUserColumns = db.prepare('PRAGMA table_info(users)').all();
+const userColumnsByName = new Map(currentUserColumns.map((column) => [column.name, column]));
+if (['phone', 'pin_hash', 'salt'].some((name) => userColumnsByName.get(name)?.notnull)) {
+  db.exec('PRAGMA foreign_keys = OFF');
+  let transactionStarted = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    transactionStarted = true;
+    db.exec(`
+      CREATE TABLE users_google_optional (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        phone      TEXT UNIQUE,
+        name       TEXT NOT NULL,
+        pin_hash   TEXT,
+        salt       TEXT,
+        pin_reset_required INTEGER NOT NULL DEFAULT 0,
+        is_admin   INTEGER NOT NULL DEFAULT 0,
+        role       TEXT NOT NULL DEFAULT '',
+        area       TEXT NOT NULL DEFAULT '',
+        bio        TEXT NOT NULL DEFAULT '',
+        avatar     TEXT,
+        created_at INTEGER NOT NULL,
+        email      TEXT,
+        google_sub TEXT
+      );
+      INSERT INTO users_google_optional
+        (id, phone, name, pin_hash, salt, pin_reset_required, is_admin, role, area, bio, avatar, created_at, email, google_sub)
+      SELECT id, phone, name, pin_hash, salt, pin_reset_required, is_admin, role, area, bio, avatar, created_at, email, google_sub
+      FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_google_optional RENAME TO users;
+    `);
+    db.exec('COMMIT');
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) db.exec('ROLLBACK');
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
 db.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)
     WHERE email IS NOT NULL;
