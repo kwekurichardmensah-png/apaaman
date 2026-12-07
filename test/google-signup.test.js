@@ -62,6 +62,8 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
     env: {
       ...process.env,
       APAAMAN_STORAGE_DIR: root,
+      APAAMAN_ADMIN_PHONE: '+15550000009',
+      APAAMAN_ADMIN_PIN: '4321',
       GOOGLE_CLIENT_ID: 'test-client',
       PORT: String(port),
     },
@@ -124,6 +126,15 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
   assert.equal(meResponse.status, 200);
   assert.equal((await meResponse.json()).user.id, created.user.id);
 
+  const peopleResponse = await fetch(`${baseUrl}/api/users?q=Abigail`, {
+    headers: { Authorization: `Bearer ${created.token}` },
+  });
+  assert.equal(peopleResponse.status, 200);
+  const people = await peopleResponse.json();
+  assert.equal(people.users.length, 1);
+  assert.equal(people.users[0].name, 'Abigail');
+  assert.equal(people.users[0].is_bot, 1);
+
   const phoneLogin = await post('/api/me/phone-login', {
     phone: '+15550000002',
     pin: '1234',
@@ -135,6 +146,42 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
     pin: '1234',
   });
   assert.equal(phoneSignIn.user.id, created.user.id);
+
+  const adminSignIn = await post('/api/login', {
+    phone: '+15550000009',
+    pin: '4321',
+  });
+  const grantResponse = await fetch(`${baseUrl}/api/admin/users/7/admin`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminSignIn.token}`,
+    },
+    body: JSON.stringify({ is_admin: true }),
+  });
+  assert.equal(grantResponse.status, 200);
+  assert.equal((await grantResponse.json()).user.is_admin, 1);
+
+  const revokeResponse = await fetch(`${baseUrl}/api/admin/users/7/admin`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminSignIn.token}`,
+    },
+    body: JSON.stringify({ is_admin: false }),
+  });
+  assert.equal(revokeResponse.status, 200);
+  assert.equal((await revokeResponse.json()).user.is_admin, 0);
+
+  const selfDemoteResponse = await fetch(`${baseUrl}/api/admin/users/${adminSignIn.user.id}/admin`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminSignIn.token}`,
+    },
+    body: JSON.stringify({ is_admin: false }),
+  });
+  assert.equal(selfDemoteResponse.status, 400);
 
   const googleAgain = await post('/api/login/google', { credential: 'new' });
   assert.equal(googleAgain.user.id, created.user.id);

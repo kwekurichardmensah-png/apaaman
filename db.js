@@ -23,6 +23,7 @@ db.exec(`
     salt       TEXT,
     pin_reset_required INTEGER NOT NULL DEFAULT 0,
     is_admin   INTEGER NOT NULL DEFAULT 0,
+    is_bot     INTEGER NOT NULL DEFAULT 0,
     role       TEXT NOT NULL DEFAULT '',
     area       TEXT NOT NULL DEFAULT '',
     bio        TEXT NOT NULL DEFAULT '',
@@ -58,7 +59,9 @@ db.exec(`
     sender_id       INTEGER NOT NULL REFERENCES users(id),
     kind            TEXT NOT NULL CHECK (kind IN ('text', 'image')),
     body            TEXT NOT NULL,
-    created_at      INTEGER NOT NULL
+    created_at      INTEGER NOT NULL,
+    edited_at       INTEGER,
+    deleted_at      INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 
@@ -118,6 +121,17 @@ if (!userColumns.some((column) => column.name === 'email')) {
 if (!userColumns.some((column) => column.name === 'google_sub')) {
   db.exec('ALTER TABLE users ADD COLUMN google_sub TEXT');
 }
+if (!userColumns.some((column) => column.name === 'is_bot')) {
+  db.exec('ALTER TABLE users ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
+}
+
+const messageColumns = db.prepare('PRAGMA table_info(messages)').all();
+if (!messageColumns.some((column) => column.name === 'edited_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
+}
+if (!messageColumns.some((column) => column.name === 'deleted_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER');
+}
 
 const currentUserColumns = db.prepare('PRAGMA table_info(users)').all();
 const userColumnsByName = new Map(currentUserColumns.map((column) => [column.name, column]));
@@ -136,6 +150,7 @@ if (['phone', 'pin_hash', 'salt'].some((name) => userColumnsByName.get(name)?.no
         salt       TEXT,
         pin_reset_required INTEGER NOT NULL DEFAULT 0,
         is_admin   INTEGER NOT NULL DEFAULT 0,
+        is_bot     INTEGER NOT NULL DEFAULT 0,
         role       TEXT NOT NULL DEFAULT '',
         area       TEXT NOT NULL DEFAULT '',
         bio        TEXT NOT NULL DEFAULT '',
@@ -145,8 +160,10 @@ if (['phone', 'pin_hash', 'salt'].some((name) => userColumnsByName.get(name)?.no
         google_sub TEXT
       );
       INSERT INTO users_google_optional
-        (id, phone, name, pin_hash, salt, pin_reset_required, is_admin, role, area, bio, avatar, created_at, email, google_sub)
-      SELECT id, phone, name, pin_hash, salt, pin_reset_required, is_admin, role, area, bio, avatar, created_at, email, google_sub
+        (id, phone, name, pin_hash, salt, pin_reset_required, is_admin, is_bot, role, area, bio, avatar, created_at, email, google_sub)
+      SELECT id, phone, name, pin_hash, salt, pin_reset_required, is_admin,
+             CASE WHEN typeof(is_bot) = 'integer' THEN is_bot ELSE 0 END,
+             role, area, bio, avatar, created_at, email, google_sub
       FROM users;
       DROP TABLE users;
       ALTER TABLE users_google_optional RENAME TO users;
@@ -187,6 +204,23 @@ if (adminPhone || adminPin) {
       `UPDATE users SET name = ?, pin_hash = ?, salt = ?, pin_reset_required = 0, is_admin = 1, role = ? WHERE phone = ?`,
     ).run('Administrator', pinHash, salt, 'admin', adminPhone);
   }
+}
+
+const abigail = db.prepare('SELECT id FROM users WHERE is_bot = 1 AND phone IS NULL LIMIT 1').get();
+if (!abigail) {
+  db.prepare(
+    `INSERT INTO users (name, role, area, bio, avatar, is_bot, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?)`,
+  ).run(
+    'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
+    '/uploads/abigail-profile.jpg', Date.now());
+} else {
+  db.prepare(
+    `UPDATE users SET name = ?, role = ?, area = ?, bio = ?, avatar = ?
+     WHERE id = ?`,
+  ).run(
+    'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
+    '/uploads/abigail-profile.jpg', abigail.id);
 }
 
 module.exports = {

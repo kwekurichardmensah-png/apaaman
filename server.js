@@ -16,12 +16,14 @@ const googleClient = new OAuth2Client();
 const storageRoot = process.env.APAAMAN_STORAGE_DIR || __dirname;
 const UPLOAD_DIR = path.join(storageRoot, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const BOT_DIR = path.join(UPLOAD_DIR, 'bots', 'abigail');
+fs.mkdirSync(BOT_DIR, { recursive: true });
 
 const CATEGORIES = ['Crops & Food', 'Livestock', 'Tools & Equipment', 'Household', 'Services', 'Other'];
 const COMMUNITY_SECTIONS = ['education', 'jobs', 'health', 'news'];
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
 const UPLOAD_RE = /^\/uploads\/[a-f0-9]{32}\.(jpg|png|webp|gif)$/;
-const USER_COLS = 'u.id, u.phone, u.name, u.role, u.area, u.bio, u.avatar, u.created_at';
+const USER_COLS = 'u.id, u.phone, u.name, u.role, u.area, u.bio, u.avatar, u.is_bot, u.created_at';
 const AUTH_USER_COLS = `${USER_COLS}, u.pin_reset_required, u.is_admin, u.email`;
 
 const app = express();
@@ -206,13 +208,105 @@ app.get('/api/admin/users', auth, requireAdmin, handle((req) => {
   const users = phoneQuery
     ? db.all(
       `SELECT id, phone, name, role, area, is_admin FROM users
-       WHERE id <> ? AND (name LIKE ? COLLATE NOCASE OR phone LIKE ?)
+       WHERE id <> ? AND is_bot = 0 AND (name LIKE ? COLLATE NOCASE OR phone LIKE ?)
        ORDER BY name COLLATE NOCASE LIMIT 50`, req.user.id, namePattern, phoneQuery)
     : db.all(
       `SELECT id, phone, name, role, area, is_admin FROM users
-       WHERE id <> ? AND name LIKE ? COLLATE NOCASE
+       WHERE id <> ? AND is_bot = 0 AND name LIKE ? COLLATE NOCASE
        ORDER BY name COLLATE NOCASE LIMIT 50`, req.user.id, namePattern);
   return { users };
+}));
+
+app.post('/api/admin/users/:id/admin', auth, requireAdmin, handle((req) => {
+  const userId = Number(req.params.id);
+  if (!Number.isSafeInteger(userId) || userId < 1) fail('Account not found.', 404);
+  if (typeof req.body?.is_admin !== 'boolean') fail('Choose whether this account should be an administrator.');
+
+  let updatedUser;
+  db.transaction(() => {
+    const user = db.get('SELECT id, name, phone, is_admin, is_bot FROM users WHERE id = ?', userId);
+    if (!user || user.is_bot) fail('Account not found.', 404);
+    if (user.id === req.user.id && !req.body.is_admin) {
+      fail('You cannot remove your own administrator access.', 400);
+    }
+    if (Boolean(user.is_admin) === req.body.is_admin) {
+      updatedUser = user;
+      return;
+    }
+    if (!req.body.is_admin && db.get('SELECT COUNT(*) AS count FROM users WHERE is_admin = 1').count <= 1) {
+      fail('At least one administrator must remain.', 400);
+    }
+    db.run('UPDATE users SET is_admin = ? WHERE id = ?', Number(req.body.is_admin), userId);
+    updatedUser = db.get('SELECT id, name, phone, is_admin FROM users WHERE id = ?', userId);
+  });
+  return { user: updatedUser };
+}));
+
+app.get('/api/admin/bot', auth, requireAdmin, handle(() => {
+  const bot = db.get(
+    `SELECT id, name, role, area, bio, avatar, is_bot FROM users WHERE is_bot = 1 LIMIT 1`);
+  const files = fs.readdirSync(BOT_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => ({
+      name: entry.name,
+      url: `/uploads/bots/abigail/${encodeURIComponent(entry.name)}`,
+      type: entry.name.toLowerCase(),
+      size: fs.statSync(path.join(BOT_DIR, entry.name)).size,
+    }));
+  return { bot, files };
+}));
+
+app.put('/api/admin/bot', auth, requireAdmin, handle((req) => {
+  const bot = db.get('SELECT id FROM users WHERE is_bot = 1 LIMIT 1');
+  if (!bot) fail('Bot account not found.', 404);
+  const name = text(req.body.name, 40);
+  if (!name) fail('Please enter a bot name.');
+  db.run(
+    'UPDATE users SET name = ?, role = ?, area = ?, bio = ?, avatar = ? WHERE id = ?',
+    name,
+    text(req.body.role, 40),
+    text(req.body.area, 40),
+    text(req.body.bio, 500),
+    text(req.body.avatar, 300),
+    bot.id);
+  return {
+    bot: db.get(
+      'SELECT id, name, role, area, bio, avatar, is_bot FROM users WHERE id = ?',
+      bot.id),
+  };
+}));
+
+app.post('/api/admin/bot/knowledge', auth, requireAdmin,
+  express.raw({
+    limit: '10mb',
+    type: [
+      'text/plain',
+      'text/csv',
+      'text/markdown',
+      'application/json',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/octet-stream',
+    ],
+  }),
+  handle((req) => {
+    const filename = path.basename(String(req.query.name || 'knowledge.txt')).replace(/[^\w.-]/g, '-').slice(0, 120);
+    if (!filename) fail('Choose a file name.');
+    const allowed = /\.(txt|md|csv|json|pdf|doc|docx|jpg|jpeg|png|webp)$/i.test(filename);
+    if (!allowed) fail('Upload text, JSON, CSV, PDF, DOC/DOCX, or image files.');
+    fs.writeFileSync(path.join(BOT_DIR, filename), req.body);
+    return { ok: true, file: filename };
+  }));
+
+app.delete('/api/admin/bot/knowledge', auth, requireAdmin, handle((req) => {
+  const filename = path.basename(String(req.query.name || ''));
+  const filePath = path.join(BOT_DIR, filename);
+  if (!filename || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    fail('Knowledge file not found.', 404);
+  }
+  fs.unlinkSync(filePath);
+  return { ok: true };
 }));
 
 app.post('/api/admin/users/:id/reset-pin', auth, requireAdmin, handle((req) => {
@@ -243,10 +337,39 @@ function memberIds(conversationId) {
 }
 const toRooms = (ids) => ids.map((id) => `user:${id}`);
 
+function getBotReply(question) {
+  const bot = db.get('SELECT name FROM users WHERE is_bot = 1 LIMIT 1');
+  const query = text(question, 2000).toLowerCase();
+  if (!query) return null;
+  if (/^(hi|hello|hey|good morning|good afternoon|good evening)\b/.test(query)) {
+    return `Hello! I'm ${bot?.name || 'Abigail'}, your community assistant. Ask me about the information added by an administrator.`;
+  }
+  const stopWords = new Set(['about', 'what', 'when', 'where', 'which', 'who', 'why', 'how', 'the', 'is', 'are', 'can', 'please']);
+  const terms = query.match(/[a-z0-9]+/g)?.filter((term) => term.length >= 3 && !stopWords.has(term)) || [];
+  const matches = [];
+  for (const entry of fs.readdirSync(BOT_DIR, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    if (!/\.(txt|md|csv|json)$/i.test(entry.name)) continue;
+    const source = fs.readFileSync(path.join(BOT_DIR, entry.name), 'utf8');
+    const chunks = source.split(/\n{2,}|(?<=\.)\s+/).map((chunk) => chunk.trim()).filter(Boolean);
+    for (const chunk of chunks) {
+      const lower = chunk.toLowerCase();
+      const score = terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0);
+      if (score > 0) matches.push({ score, chunk, file: entry.name });
+    }
+  }
+  matches.sort((a, b) => b.score - a.score);
+  if (matches.length) {
+    const best = matches.find((match) => match.score === Math.max(matches[0].score, 1));
+    return `${best.chunk.slice(0, 800)}\n\nSource: ${best.file}`;
+  }
+  return 'I could not find that in the information available to me. Try asking in a different way or ask an administrator to add a knowledge file.';
+}
+
 // Shapes a conversation row for a particular user (direct chats show the other person).
 function conversationFor(row, userId) {
   const members = db.all(
-    `SELECT u.id, u.name, u.avatar, u.role FROM members m JOIN users u ON u.id = m.user_id
+    `SELECT u.id, u.name, u.avatar, u.role, m.last_read_id FROM members m JOIN users u ON u.id = m.user_id
      WHERE m.conversation_id = ?`, row.id);
   const out = {
     id: row.id,
@@ -265,6 +388,7 @@ function conversationFor(row, userId) {
     Object.assign(out, {
       title: other.name || 'Unknown', avatar: other.avatar || null, avatar_id: other.id,
       other_id: other.id, other_role: other.role || '',
+      other_last_read_id: other.last_read_id || 0,
     });
   } else {
     Object.assign(out, { title: row.name, avatar: null, avatar_id: row.id });
@@ -542,7 +666,7 @@ app.get('/api/conversations/:id/messages', auth, handle((req) => {
   if (!isMember(id, req.user.id)) fail('Chat not found.', 404);
   const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
   const messages = db.all(
-    `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at
+    `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
        FROM messages m JOIN users u ON u.id = m.sender_id
       WHERE m.conversation_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT 50`, id, before).reverse();
   return { messages };
@@ -559,16 +683,68 @@ app.post('/api/conversations/:id/messages', auth, handle((req) => {
   const msgId = Number(r.lastInsertRowid);
   db.run('UPDATE members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?', msgId, id, req.user.id);
   const message = db.get(
-    `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at
+    `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
        FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`, msgId);
   io.to(toRooms(memberIds(id))).emit('message', message);
+  const bot = db.get('SELECT id FROM users WHERE is_bot = 1 LIMIT 1');
+  if (bot && kind === 'text' && req.user.id !== bot.id) {
+    const members = db.all('SELECT user_id FROM members WHERE conversation_id = ?', id);
+    if (members.some((member) => member.user_id === bot.id)) {
+      const reply = getBotReply(body);
+      const botRun = db.run(
+        'INSERT INTO messages (conversation_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)',
+        id, bot.id, 'text', reply, Date.now());
+      const botMessage = db.get(
+        `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+           FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`,
+        Number(botRun.lastInsertRowid));
+      io.to(toRooms(memberIds(id))).emit('message', botMessage);
+    }
+  }
   return { message };
+}));
+
+app.patch('/api/conversations/:id/messages/:messageId', auth, handle((req) => {
+  const id = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  if (!isMember(id, req.user.id)) fail('Chat not found.', 404);
+  const message = db.get('SELECT * FROM messages WHERE id = ? AND conversation_id = ?', messageId, id);
+  if (!message) fail('Message not found.', 404);
+  if (message.sender_id !== req.user.id) fail('You can only edit your own messages.', 403);
+  if (message.deleted_at) fail('This message was deleted.');
+  if (message.kind !== 'text') fail('Only text messages can be edited.');
+  const body = text(req.body.body, 2000);
+  if (!body) fail('Message is empty.');
+  db.run('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', body, Date.now(), messageId);
+  const updated = db.get(
+    `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+       FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`, messageId);
+  io.to(toRooms(memberIds(id))).emit('message-edit', updated);
+  return { message: updated };
+}));
+
+app.delete('/api/conversations/:id/messages/:messageId', auth, handle((req) => {
+  const id = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  if (!isMember(id, req.user.id)) fail('Chat not found.', 404);
+  const message = db.get('SELECT * FROM messages WHERE id = ? AND conversation_id = ?', messageId, id);
+  if (!message) fail('Message not found.', 404);
+  if (message.sender_id !== req.user.id) fail('You can only delete your own messages.', 403);
+  db.run('UPDATE messages SET deleted_at = ?, kind = ?, body = ? WHERE id = ?', Date.now(), 'text', 'This message was deleted', messageId);
+  io.to(toRooms(memberIds(id))).emit('message-delete', { conversation_id: id, id: messageId });
+  return { ok: true };
 }));
 
 app.post('/api/conversations/:id/read', auth, handle((req) => {
   const id = Number(req.params.id);
+  if (!isMember(id, req.user.id)) fail('Chat not found.', 404);
   db.run('UPDATE members SET last_read_id = MAX(last_read_id, ?) WHERE conversation_id = ? AND user_id = ?',
     Number(req.body.lastId) || 0, id, req.user.id);
+  io.to(toRooms(memberIds(id))).emit('receipt', {
+    conversation_id: id,
+    user_id: req.user.id,
+    last_read_id: Number(req.body.lastId) || 0,
+  });
   return { ok: true };
 }));
 
@@ -878,7 +1054,43 @@ io.use((socket, next) => {
   socket.user = user;
   next();
 });
-io.on('connection', (socket) => socket.join(`user:${socket.user.id}`));
+const onlineUsers = new Map();
+
+io.on('connection', (socket) => {
+  const userId = socket.user.id;
+  socket.join(`user:${userId}`);
+  const count = onlineUsers.get(userId) || 0;
+  onlineUsers.set(userId, count + 1);
+  io.emit('presence', { user_id: userId, online: true });
+
+  socket.on('presence:list', () => {
+    socket.emit('presence-list', [...onlineUsers.keys()]);
+  });
+
+  socket.on('join-conversation', (conversationId) => {
+    const id = Number(conversationId);
+    if (isMember(id, userId)) socket.join(`conversation:${id}`);
+  });
+
+  socket.on('typing', ({ conversationId, typing }) => {
+    const id = Number(conversationId);
+    if (!isMember(id, userId)) return;
+    socket.to(`conversation:${id}`).emit('typing', {
+      conversation_id: id,
+      user_id: userId,
+      typing: !!typing,
+    });
+  });
+
+  socket.on('disconnect', () => {
+    const remaining = (onlineUsers.get(userId) || 1) - 1;
+    if (remaining > 0) onlineUsers.set(userId, remaining);
+    else {
+      onlineUsers.delete(userId);
+      io.emit('presence', { user_id: userId, online: false });
+    }
+  });
+});
 
 // ---------------------------------------------------------------- start
 server.listen(PORT, '0.0.0.0', () => {

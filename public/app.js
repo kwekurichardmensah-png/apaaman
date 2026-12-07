@@ -38,8 +38,30 @@ let rideMapCleanup = null;
 let renderSeq = 0;        // guards against slow screens overwriting newer ones
 const market = { q: '', cat: '' };
 let peopleQ = '';
+let chatQ = '';
+const onlineUsers = new Map();
 let installPrompt = null;
 let googleScriptPromise = null;
+let themeTimeout = null;
+
+function updateTimeBasedTheme() {
+  clearTimeout(themeTimeout);
+  const now = new Date();
+  const night = now.getHours() >= 18 || now.getHours() < 6;
+  document.documentElement.dataset.theme = night ? 'dark' : 'light';
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = night ? '#101713' : '#1f7a4d';
+
+  const nextChange = new Date(now);
+  nextChange.setHours(night ? 6 : 18, 0, 0, 0);
+  if (nextChange <= now) nextChange.setDate(nextChange.getDate() + 1);
+  themeTimeout = setTimeout(updateTimeBasedTheme, nextChange.getTime() - now.getTime() + 1000);
+}
+
+updateTimeBasedTheme();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) updateTimeBasedTheme();
+});
 
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
@@ -196,8 +218,25 @@ function connectSocket() {
   if (socket) socket.disconnect();
   socket = io({ auth: { token } });
   socket.on('message', onIncoming);
+  socket.on('message-edit', onMessageEdit);
+  socket.on('message-delete', onMessageDelete);
+  socket.on('receipt', onReceipt);
+  socket.on('typing', onTyping);
+  socket.on('presence', ({ user_id, online }) => {
+    onlineUsers.set(user_id, !!online);
+    if (route().name === 'chats') render();
+    if (chat) updateChatPresence();
+  });
+  socket.on('presence-list', (ids) => {
+    ids.forEach((id) => onlineUsers.set(id, true));
+    if (route().name === 'chats') render();
+    if (chat) updateChatPresence();
+  });
   socket.on('refresh', () => refreshConvs());
-  socket.on('connect', () => refreshConvs());
+  socket.on('connect', () => {
+    socket.emit('presence:list');
+    refreshConvs();
+  });
   socket.on('connect_error', (e) => { if (e.message === 'unauthorized') logout(); });
 }
 
@@ -210,6 +249,55 @@ async function refreshConvs() {
   try { await loadConvs(); } catch { return; }
   if (route().name === 'chats') render();
   else updateNav();
+}
+
+function onMessageEdit(message) {
+  if (!chat || chat.id !== message.conversation_id) return refreshConvs();
+  const index = chat.messages.findIndex((item) => item.id === message.id);
+  if (index >= 0) {
+    chat.messages[index] = message;
+    redrawMessages();
+  }
+}
+
+function onMessageDelete({ conversation_id, id }) {
+  if (!chat || chat.id !== conversation_id) return refreshConvs();
+  const message = chat.messages.find((item) => item.id === id);
+  if (message) {
+    message.deleted_at = Date.now();
+    message.kind = 'text';
+    message.body = 'This message was deleted';
+    redrawMessages();
+  }
+}
+
+function onReceipt({ conversation_id, user_id, last_read_id }) {
+  if (!chat || chat.id !== conversation_id) return refreshConvs();
+  const conv = chat.conv;
+  if (conv.type === 'direct' && conv.other_id === user_id) {
+    conv.other_last_read_id = Math.max(conv.other_last_read_id || 0, last_read_id);
+    redrawMessages();
+  }
+}
+
+function onTyping({ conversation_id, user_id, typing }) {
+  if (!chat || chat.id !== conversation_id) return;
+  if (user_id === me.id) return;
+  chat.typing = typing;
+  updateTypingIndicator();
+}
+
+function updateTypingIndicator() {
+  if (!chat || !chat.typingEl) return;
+  chat.typingEl.textContent = chat.typing ? 'Typing…' : '';
+  chat.typingEl.hidden = !chat.typing;
+}
+
+function updateChatPresence() {
+  if (!chat || !chat.presenceEl || chat.conv.type === 'group') return;
+  if (chat.presenceEl) {
+    chat.presenceEl.textContent = onlineUsers.get(chat.conv.other_id) ? 'Online now' : 'Offline';
+  }
 }
 
 async function onIncoming(msg) {
@@ -587,7 +675,7 @@ function renderChangePin() {
   { nav: false });
 }
 
-function renderAdminUsers(alive) {
+async function renderAdminUsers(alive) {
   if (!me.is_admin) {
     layout('Admin access required', h('div', { class: 'pad' },
       h('p', { class: 'muted' }, 'Only an administrator can reset account PINs.')),
@@ -627,6 +715,22 @@ function renderAdminUsers(alive) {
   }
   function renderAccount(user) {
     const result = h('p', { class: 'muted small', role: 'status' });
+    const adminButton = h('button', {
+      class: 'btn small',
+      onclick: safe(async () => {
+        const grant = !user.is_admin;
+        const action = grant ? 'Grant administrator access to' : 'Remove administrator access from';
+        if (!confirm(`${action} ${user.name}${user.phone ? ` (${user.phone})` : ''}?`)) return;
+        adminButton.disabled = true;
+        try {
+          await api('POST', `/api/admin/users/${user.id}/admin`, { is_admin: grant });
+          toast(grant ? 'Administrator access granted' : 'Administrator access removed');
+          await search();
+        } finally {
+          adminButton.disabled = false;
+        }
+      }),
+    }, user.is_admin ? 'Remove admin' : 'Make admin');
     const button = h('button', {
       class: 'btn danger small',
       disabled: !user.phone,
@@ -647,15 +751,93 @@ function renderAdminUsers(alive) {
         h('strong', {}, user.name),
         user.is_admin ? h('span', { class: 'muted small' }, 'Admin') : null),
       h('div', { class: 'muted small' }, [user.phone, user.area].filter(Boolean).join(' · ')),
-      h('div', { class: 'btn-row' }, button),
+      h('div', { class: 'btn-row' }, adminButton, button),
       result);
   }
 
-  layout('Admin PIN resets', h('div', { class: 'pad' },
-    h('p', { class: 'muted small' }, 'Verify the account holder using a trusted channel before resetting. The temporary PIN is shown once; share it privately.'),
+  let botData = null;
+  try { botData = await api('GET', '/api/admin/bot'); } catch (e) { botData = null; }
+  const bot = botData?.bot;
+  const botForm = h('form', { class: 'stack', onsubmit: async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      await api('PUT', '/api/admin/bot', {
+        name: data.get('name'),
+        role: data.get('role'),
+        area: data.get('area'),
+        bio: data.get('bio'),
+        avatar: data.get('avatar'),
+      });
+      toast('Abigail profile updated');
+      render();
+    } catch (e) { toast(e.message); }
+  } }, [
+    field('Bot name', h('input', { name: 'name', value: bot?.name || 'Abigail', maxlength: 40, required: true })),
+    field('Role', h('input', { name: 'role', value: bot?.role || 'Assistant', maxlength: 40 })),
+    field('Area', h('input', { name: 'area', value: bot?.area || 'Apaaman', maxlength: 40 })),
+    field('Profile details', h('textarea', { name: 'bio', maxlength: 500, rows: 3 }, bot?.bio || 'Age 22 · Community assistant')),
+    field('Avatar URL', h('input', { name: 'avatar', value: bot?.avatar || '/uploads/abigail-profile.jpg', maxlength: 300 })),
+    h('button', { class: 'btn primary', type: 'submit' }, 'Save bot profile'),
+  ]);
+
+  const botFileList = h('ul', { class: 'list' });
+  const refreshBotFiles = () => {
+    botFileList.replaceChildren(...((botData?.files || []).length
+      ? botData.files.map((file) => h('li', { class: 'row' },
+        h('div', { class: 'grow ellipsis' }, file.name),
+        h('button', { class: 'btn danger small', type: 'button', onclick: safe(async () => {
+          await api('DELETE', `/api/admin/bot/knowledge?name=${encodeURIComponent(file.name)}`);
+          botData = await api('GET', '/api/admin/bot');
+          refreshBotFiles();
+          toast('Knowledge file removed');
+        }) }, 'Remove')))
+      : [h('li', { class: 'row muted' }, 'No knowledge files uploaded.')]));
+  };
+  refreshBotFiles();
+  const botFileInput = h('input', {
+    type: 'file',
+    accept: '.txt,.md,.csv,.json,.pdf,.doc,.docx,.jpg,.jpeg,.png,.webp',
+  });
+  const uploadBotFiles = h('button', {
+    class: 'btn',
+    type: 'button',
+    onclick: safe(async () => {
+      const file = botFileInput.files?.[0];
+      if (!file) { toast('Choose a knowledge file first'); return; }
+      const data = await file.arrayBuffer();
+      const res = await fetch(`/api/admin/bot/knowledge?name=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', Authorization: `Bearer ${token}` },
+        body: data,
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || 'Knowledge upload failed.');
+      botData = await api('GET', '/api/admin/bot');
+      refreshBotFiles();
+      botFileInput.value = '';
+      toast('Knowledge file added');
+    }),
+  }, 'Upload file');
+
+  layout('Admin', h('div', { class: 'pad' },
+    h('h2', {}, 'Abigail bot account'),
+    h('p', { class: 'muted small' }, 'This account is available to signed-in members for direct chat. Add text, CSV, JSON, PDF, Word, or image files as knowledge resources.'),
+    botForm,
+    h('h3', {}, 'Knowledge files'),
+    h('div', { class: 'field' }, h('span', {}, 'Add file'), botFileInput),
+    h('div', { class: 'btn-row' }, uploadBotFiles),
+    botFileList,
+    h('hr', {}),
+    h('h2', {}, 'Administrator access'),
+    h('p', { class: 'muted small' }, 'Grant or remove administrator access for member accounts. At least one administrator must remain.'),
     field('Find account', query),
     error,
-    results),
+    results,
+    h('hr', {}),
+    h('h2', {}, 'Member PIN resets'),
+    h('p', { class: 'muted small' }, 'Verify the account holder using a trusted channel before resetting. The temporary PIN is shown once; share it privately.'),
+    h('p', { class: 'muted small' }, 'Search for a member above to manage their administrator access or reset their PIN.')),
   { back: '#/me', nav: false });
 }
 
@@ -671,15 +853,39 @@ function preview(c) {
 async function renderChats(alive) {
   await loadConvs();
   if (!alive()) return;
-  const content = convs.length
-    ? h('ul', { class: 'list chat-list' }, convs.map((c) => h('li', { class: 'chat-list-item' },
+  const filtered = convs.filter((c) => {
+    const haystack = `${c.title} ${preview(c)}`.toLowerCase();
+    return haystack.includes(chatQ.trim().toLowerCase());
+  });
+  const search = h('div', { class: 'chat-toolbar' },
+    h('input', {
+      class: 'search chat-search',
+      type: 'search',
+      placeholder: 'Search chats',
+      value: chatQ,
+      'aria-label': 'Search chats',
+      oninput: (event) => {
+        chatQ = event.target.value;
+        const target = document.querySelector('.chat-search');
+        renderChats(() => true).catch(() => {});
+        requestAnimationFrame(() => {
+          const next = document.querySelector('.chat-search');
+          if (next) { next.focus(); next.setSelectionRange(chatQ.length, chatQ.length); }
+        });
+      },
+    }));
+  const content = filtered.length
+    ? h('div', null, search, h('ul', { class: 'list chat-list' }, filtered.map((c) => h('li', { class: 'chat-list-item' },
       h('a', { class: `row chat-row${c.unread ? ' unread' : ''}`, href: `#/chat/${c.id}` },
         avatar({ id: c.avatar_id, name: c.title, avatar: c.avatar }),
         h('div', { class: 'grow chat-row-content' },
           h('div', { class: 'chat-row-top' }, h('strong', { class: 'ellipsis' }, c.title), h('span', { class: 'time' }, c.last_at ? fmtTime(c.last_at) : '')),
-          h('div', { class: 'chat-row-bottom' }, h('span', { class: 'chat-preview ellipsis' }, preview(c)), c.unread ? h('span', { class: 'badge' }, c.unread) : null))))))
-    : empty('💬', 'No chats yet', 'Find someone in People and send them a message, or start a group.',
-      h('a', { class: 'btn primary', href: '#/people' }, 'Find people'));
+          h('div', { class: 'chat-row-bottom' }, h('span', { class: 'chat-preview ellipsis' }, preview(c)), c.unread ? h('span', { class: 'badge' }, c.unread) : null)),
+        onlineUsers.get(c.other_id) ? h('span', { class: 'presence-dot', title: 'Online' }, '') : null)))))
+    : h('div', null, search, chatQ
+      ? empty('🔎', 'No matching chats', 'Try a name or message preview.')
+      : empty('💬', 'No chats yet', 'Find someone in People and send them a message, or start a group.',
+        h('a', { class: 'btn primary', href: '#/people' }, 'Find people')));
   layout('Chats', content, { actions: [h('a', { class: 'btn small', href: '#/newgroup' }, '+ Group')] });
 }
 
@@ -715,7 +921,8 @@ async function renderDashboard(alive) {
         action('🚗', 'Find or request a ride', '#/rides'),
         action('🛒', 'Browse the market', '#/market'),
         action('👥', 'Find people', '#/people'),
-        action('💬', 'Open chats', '#/chats'))),
+        action('💬', 'Open chats', '#/chats'),
+        me.is_admin ? action('🛡️', 'Admin management', '#/admin') : null)),
     h('section', {},
       h('h2', { class: 'dashboard-section-title' }, 'Community'),
       h('div', { class: 'dashboard-actions' },
@@ -939,16 +1146,50 @@ function messageNodes(m, prev) {
   if (newDay) nodes.push(h('div', { class: 'day' }, dayLabel(m.created_at)));
   const mine = m.sender_id === me.id;
   const showName = chat.conv.type === 'group' && !mine && (newDay || !prev || prev.sender_id !== m.sender_id);
+  const deleted = !!m.deleted_at;
   const body = m.kind === 'image'
     ? h('img', {
       src: m.body, class: 'msg-img', alt: 'Photo', loading: 'lazy',
       onclick: () => openImage(m.body), onload: () => { if (chat && chat.nearBottom) scrollBottom(); },
     })
-    : h('div', { class: 'msg-text' }, m.body);
+    : h('div', { class: `msg-text${deleted ? ' deleted' : ''}` }, m.body);
+  let status = null;
+  if (mine && !deleted) {
+    const read = chat.conv.type === 'direct' && (chat.conv.other_last_read_id || 0) >= m.id;
+    status = h('span', { class: 'msg-status' }, read ? 'Read' : 'Sent');
+  }
+  const actions = mine && !deleted && m.kind === 'text'
+    ? h('div', { class: 'msg-actions' },
+      h('button', {
+        type: 'button',
+        onclick: () => {
+          const next = prompt('Edit message', m.body);
+          if (next == null) return;
+          const body = next.trim();
+          if (!body || body === m.body) return;
+          api('PATCH', `/api/conversations/${chat.id}/messages/${m.id}`, { body })
+            .then(({ message }) => onMessageEdit(message))
+            .catch((error) => toast(error.message));
+        },
+      }, 'Edit'),
+      h('button', {
+        type: 'button',
+        onclick: () => {
+          if (!confirm('Delete this message?')) return;
+          api('DELETE', `/api/conversations/${chat.id}/messages/${m.id}`)
+            .then(() => onMessageDelete({ conversation_id: chat.id, id: m.id }))
+            .catch((error) => toast(error.message));
+        },
+      }, 'Delete'))
+    : null;
   nodes.push(h('div', { class: `msg ${mine ? 'mine' : 'theirs'}` },
     showName ? h('div', { class: 'msg-name' }, m.sender_name) : null,
     body,
-    h('div', { class: 'msg-time' }, new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))));
+    m.edited_at && !deleted ? h('div', { class: 'msg-edited' }, 'edited') : null,
+    h('div', { class: 'msg-meta' },
+      h('span', { class: 'msg-time' }, new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
+      status),
+    actions));
   return nodes;
 }
 
@@ -995,6 +1236,15 @@ async function renderChat(id, alive) {
   if (!alive()) return;
 
   const listEl = h('div', { class: 'messages' });
+  const presenceEl = h('span', { class: 'chat-presence', hidden: conv.type !== 'direct' }, '');
+  const typingEl = h('div', { class: 'typing-indicator', hidden: true });
+  const messageSearch = h('input', {
+    class: 'search message-search',
+    type: 'search',
+    placeholder: 'Search in conversation',
+    'aria-label': 'Search in conversation',
+  });
+  const searchWrap = h('div', { class: 'message-search-wrap' }, messageSearch);
   const input = h('textarea', { rows: 1, placeholder: 'Message', maxlength: 2000, 'aria-label': 'Message' });
   const autosize = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 120)}px`; };
   const draft = sessionStorage.getItem(`draft:${id}`);
@@ -1032,7 +1282,15 @@ async function renderChat(id, alive) {
     }),
   }, '📷');
 
-  input.addEventListener('input', autosize);
+  let typingTimer = null;
+  input.addEventListener('input', () => {
+    autosize();
+    if (socket) {
+      socket.emit('typing', { conversationId: id, typing: true });
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => socket.emit('typing', { conversationId: id, typing: false }), 1200);
+    }
+  });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !isTouch) { e.preventDefault(); send(); }
   });
@@ -1040,17 +1298,28 @@ async function renderChat(id, alive) {
     if (chat) chat.nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 120;
   });
 
+  messageSearch.addEventListener('input', () => {
+    const query = messageSearch.value.trim().toLowerCase();
+    listEl.querySelectorAll('.msg').forEach((node) => {
+      node.hidden = !!query && !node.textContent.toLowerCase().includes(query);
+    });
+  });
+
   const composer = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); send(); } },
     photoBtn, input, h('button', { class: 'send-btn', type: 'submit', 'aria-label': 'Send' }, '➤'));
 
-  layout(conv.title, [listEl, composer], {
+  const chatBody = h('div', { class: 'chat-body' }, searchWrap, presenceEl, listEl, typingEl);
+  layout(conv.title, [chatBody, composer], {
     back: '#/chats', nav: false, fixed: true,
     subtitle: conv.type === 'group' ? `${conv.member_count} members` : conv.other_role,
     titleHref: conv.type === 'direct' ? `#/person/${conv.other_id}` : null,
     headerAvatar: { id: conv.avatar_id, name: conv.title, avatar: conv.avatar },
   });
 
-  chat = { id, conv, listEl, messages, ids: new Set(messages.map((m) => m.id)), hasMore: messages.length === 50, nearBottom: true };
+  chat = { id, conv, listEl, messages, ids: new Set(messages.map((m) => m.id)), hasMore: messages.length === 50, nearBottom: true, presenceEl, typingEl };
+  presenceEl.textContent = conv.type === 'direct' ? (onlineUsers.get(conv.other_id) ? 'Online now' : 'Offline') : '';
+  presenceEl.hidden = conv.type !== 'direct';
+  if (socket) socket.emit('join-conversation', id);
   redrawMessages();
   scrollBottom();
   if (messages.length) markRead(messages.at(-1).id);
@@ -1795,7 +2064,7 @@ async function renderMe(alive) {
     googleSection,
     phoneLoginSetup,
     me.is_admin
-      ? h('a', { class: 'btn block', href: '#/admin' }, 'Admin: reset member PINs')
+      ? h('a', { class: 'btn block', href: '#/admin' }, 'Admin: manage Abigail and member PINs')
       : null,
     h('div', { class: 'section' }, h('h3', {}, 'My listings'),
       listings.length
