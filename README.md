@@ -61,11 +61,17 @@ Open http://localhost:8000. The API health check is at http://localhost:8000/hea
 
 On a new installation, optionally set `APAAMAN_ADMIN_PHONE` and `APAAMAN_ADMIN_PIN` before starting the server to create or update an admin account. The PIN must be 4–6 digits. Keep these values private; do not commit them to the repository.
 
-The SQLite database and uploaded images are stored locally in `data/` and `uploads/`. Back them up. For local setups that need the data stored elsewhere, set `APAAMAN_STORAGE_DIR` to that local path.
+Administrators can add member accounts using a name and phone number. Apaaman generates a temporary PIN that the member must change at first sign-in; share it privately. Administrators can also permanently remove Abigail; her bot account and direct chat history will be deleted and the app will not recreate her on restart.
+
+The 18+ Videos section requires each member to confirm they are at least 18. Only administrators can add HTTPS links or upload MP4/WebM files (maximum 18 MB) or remove videos. Age confirmation is self-attested, not identity verification. Video files are stored in `adult-videos/`; the API checks the member's confirmation before serving them.
+
+The SQLite database, uploaded images, and adult videos are stored locally in `data/`, `uploads/`, and `adult-videos/`. Back them up and use persistent storage. For setups that need the data stored elsewhere, set `APAAMAN_STORAGE_DIR` to that local path. This Node/SQLite implementation does not run directly on Cloudflare Pages/Workers; deploying there requires a separate D1/R2-compatible backend.
 
 ## Community sections
 
 The Dashboard links to Education, Jobs, Health, News, and Entertainment. Administrators curate Education and Health resources; signed-in members can post job openings and community updates. Resource links must use HTTPS. Members can remove their own posts, and administrators can remove any post.
+
+The Chats page presents member profiles one at a time: swipe left to pass or right to like, or use the buttons. Likes send one regular chat message that identifies the sender; existing conversations remain below the profile deck. Phone numbers are shown when provided. Members can add up to six profile photos from **Me**; the first photo is used as their avatar and the remaining photos appear on their profile.
 
 ## PIN recovery
 

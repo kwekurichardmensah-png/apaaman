@@ -24,6 +24,7 @@ db.exec(`
     pin_reset_required INTEGER NOT NULL DEFAULT 0,
     is_admin   INTEGER NOT NULL DEFAULT 0,
     is_bot     INTEGER NOT NULL DEFAULT 0,
+    adult_attested_at INTEGER NOT NULL DEFAULT 0,
     role       TEXT NOT NULL DEFAULT '',
     area       TEXT NOT NULL DEFAULT '',
     bio        TEXT NOT NULL DEFAULT '',
@@ -124,6 +125,9 @@ if (!userColumns.some((column) => column.name === 'google_sub')) {
 if (!userColumns.some((column) => column.name === 'is_bot')) {
   db.exec('ALTER TABLE users ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
 }
+if (!userColumns.some((column) => column.name === 'adult_attested_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN adult_attested_at INTEGER NOT NULL DEFAULT 0');
+}
 
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all();
 if (!messageColumns.some((column) => column.name === 'edited_at')) {
@@ -151,6 +155,7 @@ if (['phone', 'pin_hash', 'salt'].some((name) => userColumnsByName.get(name)?.no
         pin_reset_required INTEGER NOT NULL DEFAULT 0,
         is_admin   INTEGER NOT NULL DEFAULT 0,
         is_bot     INTEGER NOT NULL DEFAULT 0,
+        adult_attested_at INTEGER NOT NULL DEFAULT 0,
         role       TEXT NOT NULL DEFAULT '',
         area       TEXT NOT NULL DEFAULT '',
         bio        TEXT NOT NULL DEFAULT '',
@@ -160,9 +165,10 @@ if (['phone', 'pin_hash', 'salt'].some((name) => userColumnsByName.get(name)?.no
         google_sub TEXT
       );
       INSERT INTO users_google_optional
-        (id, phone, name, pin_hash, salt, pin_reset_required, is_admin, is_bot, role, area, bio, avatar, created_at, email, google_sub)
+        (id, phone, name, pin_hash, salt, pin_reset_required, is_admin, is_bot, adult_attested_at, role, area, bio, avatar, created_at, email, google_sub)
       SELECT id, phone, name, pin_hash, salt, pin_reset_required, is_admin,
              CASE WHEN typeof(is_bot) = 'integer' THEN is_bot ELSE 0 END,
+             adult_attested_at,
              role, area, bio, avatar, created_at, email, google_sub
       FROM users;
       DROP TABLE users;
@@ -183,6 +189,44 @@ db.exec(`
     WHERE email IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)
     WHERE google_sub IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS user_photos (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url        TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, url)
+  );
+  CREATE TABLE IF NOT EXISTS user_crushes (
+    sender_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (sender_id, target_id),
+    CHECK (sender_id <> target_id)
+  );
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS adult_videos (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    title        TEXT NOT NULL,
+    source_type  TEXT NOT NULL CHECK (source_type IN ('upload', 'link')),
+    external_url TEXT,
+    file_name    TEXT,
+    mime_type    TEXT,
+    uploader_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    uploader_name TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    CHECK (
+      (source_type = 'link' AND external_url IS NOT NULL AND file_name IS NULL AND mime_type IS NULL)
+      OR
+      (source_type = 'upload' AND external_url IS NULL AND file_name IS NOT NULL AND mime_type IS NOT NULL)
+    )
+  );
+  CREATE INDEX IF NOT EXISTS idx_adult_videos_created ON adult_videos(created_at DESC, id DESC);
+  INSERT OR IGNORE INTO user_photos (user_id, url, created_at)
+    SELECT id, avatar, created_at FROM users WHERE avatar IS NOT NULL;
 `);
 
 const adminPhone = process.env.APAAMAN_ADMIN_PHONE?.replace(/[^\d+]/g, '').slice(0, 20);
@@ -206,21 +250,24 @@ if (adminPhone || adminPin) {
   }
 }
 
-const abigail = db.prepare('SELECT id FROM users WHERE is_bot = 1 AND phone IS NULL LIMIT 1').get();
-if (!abigail) {
-  db.prepare(
-    `INSERT INTO users (name, role, area, bio, avatar, is_bot, created_at)
-     VALUES (?, ?, ?, ?, ?, 1, ?)`,
-  ).run(
-    'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
-    '/uploads/abigail-profile.jpg', Date.now());
-} else {
-  db.prepare(
-    `UPDATE users SET name = ?, role = ?, area = ?, bio = ?, avatar = ?
-     WHERE id = ?`,
-  ).run(
-    'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
-    '/uploads/abigail-profile.jpg', abigail.id);
+const botRemoved = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('abigail_removed');
+if (botRemoved?.value !== '1') {
+  const abigail = db.prepare('SELECT id FROM users WHERE is_bot = 1 AND phone IS NULL LIMIT 1').get();
+  if (!abigail) {
+    db.prepare(
+      `INSERT INTO users (name, role, area, bio, avatar, is_bot, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`,
+    ).run(
+      'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
+      '/uploads/abigail-profile.jpg', Date.now());
+  } else {
+    db.prepare(
+      `UPDATE users SET name = ?, role = ?, area = ?, bio = ?, avatar = ?
+       WHERE id = ?`,
+    ).run(
+      'Abigail', 'Assistant', 'Apaaman', 'Age 22 · Community assistant',
+      '/uploads/abigail-profile.jpg', abigail.id);
+  }
 }
 
 module.exports = {

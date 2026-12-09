@@ -15,16 +15,21 @@ const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || '';
 const googleClient = new OAuth2Client();
 const storageRoot = process.env.APAAMAN_STORAGE_DIR || __dirname;
 const UPLOAD_DIR = path.join(storageRoot, 'uploads');
+const ADULT_VIDEO_DIR = path.join(storageRoot, 'adult-videos');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(ADULT_VIDEO_DIR, { recursive: true });
 const BOT_DIR = path.join(UPLOAD_DIR, 'bots', 'abigail');
 fs.mkdirSync(BOT_DIR, { recursive: true });
 
 const CATEGORIES = ['Crops & Food', 'Livestock', 'Tools & Equipment', 'Household', 'Services', 'Other'];
 const COMMUNITY_SECTIONS = ['education', 'jobs', 'health', 'news'];
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
+const VIDEO_TYPES = { 'video/mp4': 'mp4', 'video/webm': 'webm' };
+const MAX_ADULT_VIDEO_BYTES = 18 * 1024 * 1024;
 const UPLOAD_RE = /^\/uploads\/[a-f0-9]{32}\.(jpg|png|webp|gif)$/;
+const MAX_PROFILE_PHOTOS = 6;
 const USER_COLS = 'u.id, u.phone, u.name, u.role, u.area, u.bio, u.avatar, u.is_bot, u.created_at';
-const AUTH_USER_COLS = `${USER_COLS}, u.pin_reset_required, u.is_admin, u.email`;
+const AUTH_USER_COLS = `${USER_COLS}, u.pin_reset_required, u.is_admin, u.email, u.adult_attested_at`;
 
 const app = express();
 const server = http.createServer(app);
@@ -55,6 +60,8 @@ const imageOrNull = (v) => {
 };
 const getUser = (id, includePinReset = false) =>
   db.get(`SELECT ${includePinReset ? AUTH_USER_COLS : USER_COLS} FROM users u WHERE u.id = ?`, id);
+const getUserPhotos = (userId) =>
+  db.all('SELECT id, url, created_at FROM user_photos WHERE user_id = ? ORDER BY id', userId);
 
 // Wraps a handler: return value is sent as JSON, thrown errors go to the error handler.
 const handle = (fn) => (req, res, next) => {
@@ -83,6 +90,13 @@ function auth(req, res, next) {
 
 function requireAdmin(req, res, next) {
   if (!req.user.is_admin) return res.status(403).json({ error: 'Admin access required.' });
+  next();
+}
+
+function requireAdultAttestation(req, res, next) {
+  if (!req.user.adult_attested_at) {
+    return res.status(403).json({ error: 'Confirm that you are 18 or older to access this section.' });
+  }
   next();
 }
 
@@ -200,6 +214,31 @@ app.get('/api/map/search', auth, async (req, res, next) => {
   }
 });
 
+app.post('/api/admin/users', auth, requireAdmin, handle((req) => {
+  const name = text(req.body?.name, 40);
+  const phone = normPhone(req.body?.phone);
+  const avatar = imageOrNull(req.body?.avatar);
+  if (!name) fail('Please enter the member name.');
+  if (phone.replace(/\D/g, '').length < 6) fail('Please enter a valid phone number.');
+  if (db.get('SELECT id FROM users WHERE phone = ?', phone)) fail('This phone number is already registered.', 409);
+  if (avatar && !fs.existsSync(path.join(UPLOAD_DIR, path.basename(avatar)))) {
+    fail('Upload the profile photo before adding the member.');
+  }
+  const temporaryPin = String(crypto.randomInt(100000, 1000000));
+  const salt = crypto.randomBytes(16).toString('hex');
+  const userId = db.transaction(() => {
+    const created = db.run(
+      `INSERT INTO users (phone, name, pin_hash, salt, pin_reset_required, role, area, avatar, created_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+      phone, name, hashPin(temporaryPin, salt), salt,
+      text(req.body?.role, 40), text(req.body?.area, 40), avatar, Date.now());
+    const id = Number(created.lastInsertRowid);
+    if (avatar) db.run('INSERT INTO user_photos (user_id, url, created_at) VALUES (?, ?, ?)', id, avatar, Date.now());
+    return id;
+  });
+  return { user: getUser(userId, true), temporaryPin };
+}));
+
 app.get('/api/admin/users', auth, requireAdmin, handle((req) => {
   const query = text(req.query.q, 60);
   if (!query) return { users: [] };
@@ -244,7 +283,7 @@ app.post('/api/admin/users/:id/admin', auth, requireAdmin, handle((req) => {
 
 app.get('/api/admin/bot', auth, requireAdmin, handle(() => {
   const bot = db.get(
-    `SELECT id, name, role, area, bio, avatar, is_bot FROM users WHERE is_bot = 1 LIMIT 1`);
+    `SELECT id, name, role, area, bio, avatar, is_bot FROM users WHERE is_bot = 1 LIMIT 1`) || null;
   const files = fs.readdirSync(BOT_DIR, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => ({
@@ -254,6 +293,30 @@ app.get('/api/admin/bot', auth, requireAdmin, handle(() => {
       size: fs.statSync(path.join(BOT_DIR, entry.name)).size,
     }));
   return { bot, files };
+}));
+
+app.delete('/api/admin/bot', auth, requireAdmin, handle(() => {
+  const bot = db.get('SELECT id FROM users WHERE is_bot = 1 LIMIT 1');
+  if (!bot) fail('Bot account not found.', 404);
+  db.transaction(() => {
+    const conversations = db.all(
+      `SELECT c.id, c.type FROM conversations c
+         JOIN members m ON m.conversation_id = c.id
+        WHERE m.user_id = ?`, bot.id);
+    for (const conversation of conversations) {
+      if (conversation.type === 'direct') {
+        db.run('DELETE FROM conversations WHERE id = ?', conversation.id);
+      } else {
+        db.run('DELETE FROM messages WHERE conversation_id = ? AND sender_id = ?', conversation.id, bot.id);
+        db.run('DELETE FROM members WHERE conversation_id = ? AND user_id = ?', conversation.id, bot.id);
+      }
+    }
+    db.run('DELETE FROM messages WHERE sender_id = ?', bot.id);
+    db.run('UPDATE conversations SET created_by = NULL WHERE created_by = ?', bot.id);
+    db.run('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', 'abigail_removed', '1');
+    db.run('DELETE FROM users WHERE id = ?', bot.id);
+  });
+  return { removed: true };
 }));
 
 app.put('/api/admin/bot', auth, requireAdmin, handle((req) => {
@@ -369,7 +432,7 @@ function getBotReply(question) {
 // Shapes a conversation row for a particular user (direct chats show the other person).
 function conversationFor(row, userId) {
   const members = db.all(
-    `SELECT u.id, u.name, u.avatar, u.role, m.last_read_id FROM members m JOIN users u ON u.id = m.user_id
+    `SELECT u.id, u.name, u.phone, u.avatar, u.role, m.last_read_id FROM members m JOIN users u ON u.id = m.user_id
      WHERE m.conversation_id = ?`, row.id);
   const out = {
     id: row.id,
@@ -387,7 +450,7 @@ function conversationFor(row, userId) {
     const other = members.find((m) => m.id !== userId) || members[0] || {};
     Object.assign(out, {
       title: other.name || 'Unknown', avatar: other.avatar || null, avatar_id: other.id,
-      other_id: other.id, other_role: other.role || '',
+      other_id: other.id, other_phone: other.phone || '', other_role: other.role || '',
       other_last_read_id: other.last_read_id || 0,
     });
   } else {
@@ -585,6 +648,41 @@ app.put('/api/me', auth, handle((req) => {
   return { user: getUser(req.user.id, true) };
 }));
 
+app.get('/api/me/photos', auth, handle((req) => ({ photos: getUserPhotos(req.user.id) })));
+
+app.post('/api/me/photos', auth, handle((req) => {
+  const url = imageOrNull(req.body?.url);
+  if (!url || !fs.existsSync(path.join(UPLOAD_DIR, path.basename(url)))) {
+    fail('Upload a profile photo before adding it.');
+  }
+  const existing = db.get('SELECT id FROM user_photos WHERE user_id = ? AND url = ?', req.user.id, url);
+  if (!existing) {
+    const count = db.get('SELECT COUNT(*) AS count FROM user_photos WHERE user_id = ?', req.user.id).count;
+    if (count >= MAX_PROFILE_PHOTOS) fail(`You can add up to ${MAX_PROFILE_PHOTOS} profile photos.`);
+    db.transaction(() => {
+      db.run('INSERT INTO user_photos (user_id, url, created_at) VALUES (?, ?, ?)',
+        req.user.id, url, Date.now());
+      db.run('UPDATE users SET avatar = COALESCE(avatar, ?) WHERE id = ?', url, req.user.id);
+    });
+  }
+  return { photos: getUserPhotos(req.user.id), user: getUser(req.user.id, true) };
+}));
+
+app.delete('/api/me/photos/:id', auth, handle((req) => {
+  const photo = db.get(
+    'SELECT id, url FROM user_photos WHERE id = ? AND user_id = ?', Number(req.params.id), req.user.id);
+  if (!photo) fail('Profile photo not found.', 404);
+  db.transaction(() => {
+    db.run('DELETE FROM user_photos WHERE id = ?', photo.id);
+    db.run(
+      `UPDATE users SET avatar = (
+         SELECT url FROM user_photos WHERE user_id = ? ORDER BY id LIMIT 1
+       ) WHERE id = ? AND avatar = ?`,
+      req.user.id, req.user.id, photo.url);
+  });
+  return { photos: getUserPhotos(req.user.id), user: getUser(req.user.id, true) };
+}));
+
 // ---------------------------------------------------------------- directory
 app.get('/api/users', auth, handle((req) => {
   const q = `%${text(req.query.q, 60)}%`;
@@ -595,13 +693,68 @@ app.get('/api/users', auth, handle((req) => {
   };
 }));
 
+app.get('/api/chat-members', auth, handle((req) => ({
+  users: db.all(
+    `SELECT u.id, u.phone, u.name, u.role, u.area, u.bio, u.avatar,
+            EXISTS(SELECT 1 FROM user_crushes uc
+                    WHERE uc.sender_id = ? AND uc.target_id = u.id) AS has_sent_crush
+       FROM users u
+      WHERE u.id <> ? AND u.is_bot = 0 ORDER BY u.name COLLATE NOCASE`,
+    req.user.id, req.user.id).map((user) => ({ ...user, photos: getUserPhotos(user.id) })),
+})));
+
+app.post('/api/users/:id/crush', auth, handle((req) => {
+  const targetId = Number(req.params.id);
+  const target = getUser(targetId);
+  if (!target || target.is_bot) fail('Person not found.', 404);
+  if (targetId === req.user.id) fail('You cannot send a crush message to yourself.');
+  if (db.get('SELECT 1 FROM user_crushes WHERE sender_id = ? AND target_id = ?', req.user.id, targetId)) {
+    fail('You already sent this person a crush message.', 409);
+  }
+
+  const result = db.transaction(() => {
+    let conversation = db.get(
+      `SELECT c.* FROM conversations c
+         JOIN members a ON a.conversation_id = c.id AND a.user_id = ?
+         JOIN members b ON b.conversation_id = c.id AND b.user_id = ?
+        WHERE c.type = 'direct'`, req.user.id, targetId);
+    if (!conversation) {
+      const created = db.run(
+        `INSERT INTO conversations (type, created_by, created_at) VALUES ('direct', ?, ?)`,
+        req.user.id, Date.now());
+      const conversationId = Number(created.lastInsertRowid);
+      db.run('INSERT INTO members (conversation_id, user_id) VALUES (?, ?), (?, ?)',
+        conversationId, req.user.id, conversationId, targetId);
+      conversation = db.get('SELECT * FROM conversations WHERE id = ?', conversationId);
+    }
+
+    db.run('INSERT INTO user_crushes (sender_id, target_id, created_at) VALUES (?, ?, ?)',
+      req.user.id, targetId, Date.now());
+    const createdMessage = db.run(
+      'INSERT INTO messages (conversation_id, sender_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)',
+      conversation.id, req.user.id, 'text', 'Someone has a crush on you 💗', Date.now());
+    const messageId = Number(createdMessage.lastInsertRowid);
+    db.run('UPDATE members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?',
+      messageId, conversation.id, req.user.id);
+    const message = db.get(
+      `SELECT m.id, m.conversation_id, m.sender_id, u.name AS sender_name, m.kind, m.body,
+              m.created_at, m.edited_at, m.deleted_at
+         FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`, messageId);
+    return { conversationId: conversation.id, message };
+  });
+  const rooms = toRooms(memberIds(result.conversationId));
+  io.to(rooms).emit('message', result.message);
+  io.to(rooms).emit('refresh');
+  return { message: result.message };
+}));
+
 app.get('/api/users/:id', auth, handle((req) => {
   const user = getUser(Number(req.params.id));
   if (!user) fail('Person not found.', 404);
   const listings = db.all(
     `SELECT l.*, u.name AS seller_name, u.area AS seller_area FROM listings l JOIN users u ON u.id = l.user_id
      WHERE l.user_id = ? AND l.status = 'active' ORDER BY l.id DESC`, user.id);
-  return { user, listings };
+  return { user, listings, photos: getUserPhotos(user.id) };
 }));
 
 // ---------------------------------------------------------------- chats
@@ -955,6 +1108,118 @@ app.get('/api/entertainment/title/:mediaType/:tmdbId', auth, async (req, res, ne
     next(error.status ? error : new Error('Title details are temporarily unavailable.'));
   }
 });
+
+app.post('/api/entertainment18/attest', auth, handle((req) => {
+  if (req.body?.confirmed !== true) fail('Confirm that you are 18 or older to continue.');
+  db.run(
+    'UPDATE users SET adult_attested_at = COALESCE(NULLIF(adult_attested_at, 0), ?) WHERE id = ?',
+    Date.now(), req.user.id);
+  return { user: getUser(req.user.id, true) };
+}));
+
+app.get('/api/entertainment18/search', auth, requireAdultAttestation, handle((req) => {
+  const query = text(req.query.q, 100);
+  const videos = db.all(
+    `SELECT id, title, source_type, external_url, file_name, mime_type, uploader_name, created_at
+       FROM adult_videos
+      WHERE ? = '' OR title LIKE ? COLLATE NOCASE OR uploader_name LIKE ? COLLATE NOCASE
+      ORDER BY created_at DESC, id DESC LIMIT 100`,
+    query, `%${query}%`, `%${query}%`);
+  return {
+    videos: videos.map((video) => ({
+      id: video.id,
+      title: video.title,
+      source_type: video.source_type,
+      video_url: video.source_type === 'upload'
+        ? `/api/entertainment18/media/${video.id}`
+        : video.external_url,
+      uploader: video.uploader_name,
+      uploaded_at: video.created_at,
+    })),
+  };
+}));
+
+app.post('/api/entertainment18', auth, requireAdultAttestation, requireAdmin, handle((req) => {
+  const title = text(req.body?.title, 120);
+  if (!title) fail('Please enter a video title.');
+  const externalUrl = text(req.body?.url, 2048);
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(externalUrl);
+  } catch {
+    fail('Enter a valid HTTPS video link.');
+  }
+  if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname || parsedUrl.username || parsedUrl.password) {
+    fail('Video links must use HTTPS and cannot include a username or password.');
+  }
+  const created = db.run(
+    `INSERT INTO adult_videos (title, source_type, external_url, uploader_id, uploader_name, created_at)
+     VALUES (?, 'link', ?, ?, ?, ?)`,
+    title, parsedUrl.href, req.user.id, req.user.name, Date.now());
+  return { video: { id: Number(created.lastInsertRowid), title, source_type: 'link', video_url: parsedUrl.href } };
+}));
+
+app.post('/api/entertainment18/upload', auth, requireAdultAttestation, requireAdmin,
+  express.raw({ type: Object.keys(VIDEO_TYPES), limit: MAX_ADULT_VIDEO_BYTES }),
+  handle((req) => {
+    const mimeType = (req.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
+    const extension = VIDEO_TYPES[mimeType];
+    const title = text(req.get('x-video-title'), 120);
+    const data = req.body;
+    if (!extension || !Buffer.isBuffer(data) || !data.length) {
+      fail('Choose an MP4 or WebM video file.');
+    }
+    if (!title) fail('Please enter a video title.');
+    const validSignature = mimeType === 'video/webm'
+      ? data.length >= 4 && data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
+      : data.length >= 12 && data.toString('ascii', 4, 8) === 'ftyp';
+    if (!validSignature) fail('That file does not look like a valid MP4 or WebM video.');
+
+    const fileName = `${crypto.randomBytes(16).toString('hex')}.${extension}`;
+    const filePath = path.join(ADULT_VIDEO_DIR, fileName);
+    fs.writeFileSync(filePath, data, { flag: 'wx' });
+    try {
+      const created = db.run(
+        `INSERT INTO adult_videos (title, source_type, file_name, mime_type, uploader_id, uploader_name, created_at)
+         VALUES (?, 'upload', ?, ?, ?, ?, ?)`,
+        title, fileName, mimeType, req.user.id, req.user.name, Date.now());
+      return { video: { id: Number(created.lastInsertRowid), title, source_type: 'upload' } };
+    } catch (error) {
+      fs.unlinkSync(filePath);
+      throw error;
+    }
+  }));
+
+app.get('/api/entertainment18/media/:id', auth, requireAdultAttestation, (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) fail('Video not found.', 404);
+    const video = db.get(
+      'SELECT file_name, mime_type FROM adult_videos WHERE id = ? AND source_type = ?',
+      id, 'upload');
+    if (!video) fail('Video not found.', 404);
+    res.set('Cache-Control', 'private, no-store');
+    res.type(video.mime_type);
+    res.sendFile(video.file_name, { root: ADULT_VIDEO_DIR }, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/entertainment18/:id', auth, requireAdultAttestation, requireAdmin, handle((req) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) fail('Video not found.', 404);
+  const video = db.get('SELECT file_name FROM adult_videos WHERE id = ?', id);
+  if (!video) fail('Video not found.', 404);
+  if (video.file_name) {
+    const filePath = path.join(ADULT_VIDEO_DIR, video.file_name);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+  db.run('DELETE FROM adult_videos WHERE id = ?', id);
+  return { ok: true };
+}));
 
 app.delete('/api/community/:id', auth, handle((req) => {
   const id = Number(req.params.id);

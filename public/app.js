@@ -25,6 +25,10 @@ const COMMUNITY_PAGES = {
     emptyTitle: 'No community news yet', emptyText: 'Share the first update with your community.',
     postTitle: 'Share a community update', postAction: 'Share update',
   },
+  entertainment18: {
+    title: '18+ Videos', icon: '🔞', description: 'Adults only. Videos are added and managed by administrators.',
+    emptyTitle: 'No videos yet', emptyText: 'There are no videos available right now.',
+  },
 };
 const COLORS = ['#1f7a4d', '#c2571a', '#2a6f97', '#8e44ad', '#b5838d', '#6a994e', '#bc4749', '#b8860b'];
 const isTouch = matchMedia('(pointer: coarse)').matches;
@@ -330,7 +334,7 @@ function route() {
   return { name: name || 'chats', param };
 }
 
-const TAB_FOR = { dashboard: 'dashboard', entertainment: 'dashboard', education: 'dashboard', jobs: 'dashboard', health: 'dashboard', news: 'dashboard', newcommunity: 'dashboard', chats: 'chats', chat: 'chats', newgroup: 'chats', market: 'market', listing: 'market', sell: 'market', rides: 'rides', ride: 'rides', newride: 'rides', people: 'people', person: 'people', me: 'dashboard', admin: 'dashboard', 'change-pin': 'dashboard' };
+const TAB_FOR = { dashboard: 'dashboard', entertainment: 'dashboard', entertainment18: 'dashboard', education: 'dashboard', jobs: 'dashboard', health: 'dashboard', news: 'dashboard', newcommunity: 'dashboard', chats: 'chats', chat: 'chats', newgroup: 'chats', market: 'market', listing: 'market', sell: 'market', rides: 'rides', ride: 'rides', newride: 'rides', people: 'people', person: 'people', me: 'dashboard', admin: 'dashboard', 'change-pin': 'dashboard' };
 
 function bottomNav() {
   const active = TAB_FOR[route().name] || 'chats';
@@ -398,6 +402,7 @@ async function render() {
     switch (name) {
       case 'dashboard': return await renderDashboard(alive);
       case 'entertainment': return await renderEntertainment(alive);
+      case 'entertainment18': return await renderEntertainment18(alive);
       case 'education':
       case 'jobs':
       case 'health':
@@ -930,7 +935,8 @@ async function renderDashboard(alive) {
         action('💼', 'Jobs', '#/jobs'),
         action('🩺', 'Health', '#/health'),
         action('📰', 'News', '#/news'),
-        action('🎬', 'Entertainment', '#/entertainment'))));
+        action('🎬', 'Entertainment', '#/entertainment'),
+        action('🔞', '18+ Videos', '#/entertainment18'))));
   layout('Dashboard', content);
 }
 
@@ -1027,6 +1033,207 @@ async function renderEntertainment(alive) {
   api('GET', '/api/entertainment/trending').then((data) => {
     if (alive()) renderTitles(data.titles);
   }).catch((error) => { if (alive()) status.textContent = error.message; });
+}
+
+async function renderEntertainment18(alive) {
+  const page = COMMUNITY_PAGES.entertainment18;
+  if (!me.adult_attested_at) {
+    const confirmation = h('input', { type: 'checkbox' });
+    const continueButton = h('button', { class: 'btn primary block', type: 'submit', disabled: true }, 'Continue');
+    confirmation.addEventListener('change', () => { continueButton.disabled = !confirmation.checked; });
+    const gate = h('form', {
+      class: 'card adult-age-gate',
+      onsubmit: safe(async (event) => {
+        event.preventDefault();
+        const { user } = await api('POST', '/api/entertainment18/attest', { confirmed: true });
+        me = user;
+        if (alive()) render();
+      }),
+    },
+    h('h2', {}, 'Adults only'),
+    h('p', { class: 'muted' }, 'This section is intended for adults and may contain mature videos.'),
+    h('label', { class: 'age-confirm' },
+      confirmation,
+      h('span', {}, 'I confirm that I am 18 years of age or older.')),
+    continueButton);
+    layout(page.title, gate, { back: '#/dashboard' });
+    return;
+  }
+
+  const state = { videos: [], loading: true, error: '', searchTimer: null };
+  const search = h('input', {
+    class: 'entertainment-search',
+    type: 'search',
+    placeholder: 'Search videos',
+    'aria-label': 'Search videos',
+    oninput: () => {
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => { void loadVideos(); }, 350);
+    },
+  });
+  const grid = h('div', { class: 'video-grid' });
+
+  function formatTime(when) {
+    const timestamp = typeof when === 'number' ? when : Date.parse(when);
+    if (!Number.isFinite(timestamp)) return '';
+    const delta = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (delta < 60) return `${delta}s ago`;
+    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
+    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`;
+    return `${Math.floor(delta / 86400)}d ago`;
+  }
+
+  function renderVideos() {
+    if (state.loading) {
+      grid.replaceChildren(h('p', { class: 'muted' }, 'Loading videos…'));
+      return;
+    }
+    if (state.error) {
+      grid.replaceChildren(h('p', { class: 'error' }, state.error));
+      return;
+    }
+    if (!state.videos.length) {
+      grid.replaceChildren(h('p', { class: 'muted' }, page.emptyText));
+      return;
+    }
+    grid.replaceChildren(...state.videos.map((video) => h('article', { class: 'video-card' },
+      h('div', { class: 'video-preview', 'aria-hidden': 'true' }, video.source_type === 'upload' ? '▶' : '↗'),
+      h('div', { class: 'video-info' },
+        h('h3', {}, video.title),
+        h('p', { class: 'muted small' }, `Added by ${video.uploader} · ${formatTime(video.uploaded_at)}`)),
+      video.source_type === 'upload'
+        ? h('button', { class: 'btn small', type: 'button', onclick: () => { void openVideo(video); } }, 'Watch')
+        : h('a', { class: 'btn small', href: video.video_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open link'),
+      me.is_admin
+        ? h('button', {
+          class: 'btn danger small',
+          type: 'button',
+          onclick: safe(async () => {
+            if (!confirm(`Remove "${video.title}"?`)) return;
+            await api('DELETE', `/api/entertainment18/${video.id}`);
+            await loadVideos();
+            toast('Video removed');
+          }),
+        }, 'Delete')
+        : null)));
+  }
+
+  async function loadVideos() {
+    state.loading = true;
+    state.error = '';
+    renderVideos();
+    try {
+      const { videos } = await api(
+        'GET',
+        `/api/entertainment18/search?q=${encodeURIComponent(search.value.trim())}`,
+      );
+      if (!alive()) return;
+      state.videos = videos;
+    } catch (error) {
+      if (!alive()) return;
+      state.error = error.message || 'Could not load videos.';
+    } finally {
+      if (alive()) {
+        state.loading = false;
+        renderVideos();
+      }
+    }
+  }
+
+  async function openVideo(video) {
+    const backdrop = h('div', { class: 'entertainment-backdrop' });
+    const player = h('div', { class: 'entertainment-player', role: 'dialog', 'aria-modal': 'true' });
+    const close = h('button', { class: 'entertainment-close', type: 'button', 'aria-label': 'Close' }, '×');
+    const heading = h('h2', {}, video.title);
+    const uploader = h('p', { class: 'muted small' }, `Added by ${video.uploader}`);
+    const content = h('p', { class: 'muted' }, 'Loading video…');
+    let objectUrl = null;
+    const dismiss = () => {
+      backdrop.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    close.onclick = dismiss;
+    backdrop.onclick = (event) => { if (event.target === backdrop) dismiss(); };
+    player.append(close, heading, uploader, content);
+    backdrop.append(player);
+    document.body.append(backdrop);
+    try {
+      const response = await fetch(video.video_url, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await response.blob();
+      if (!response.ok) throw new Error('Video could not be loaded.');
+      if (!backdrop.isConnected) return;
+      objectUrl = URL.createObjectURL(data);
+      content.replaceWith(h('video', {
+        class: 'adult-video-player',
+        controls: true,
+        playsinline: true,
+        preload: 'metadata',
+      }));
+      player.querySelector('video').src = objectUrl;
+    } catch (error) {
+      if (backdrop.isConnected) content.replaceWith(h('p', { class: 'error' }, error.message));
+    }
+  }
+
+  const adminPanel = me.is_admin
+    ? h('section', { class: 'card adult-video-admin' },
+      h('h2', {}, 'Add a video'),
+      h('p', { class: 'muted small' }, 'Only admins can add or remove videos. MP4 and WebM uploads are limited to 18 MB.'),
+      h('form', {
+        class: 'form',
+        onsubmit: safe(async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const response = await api('POST', '/api/entertainment18', {
+            title: form.elements.title.value,
+            url: form.elements.url.value,
+          });
+          form.reset();
+          await loadVideos();
+          toast(`Added "${response.video.title}"`);
+        }),
+      },
+      field('Title', h('input', { name: 'title', maxlength: 120, required: true })),
+      field('External HTTPS link', h('input', { name: 'url', type: 'url', placeholder: 'https://…', maxlength: 2048, required: true })),
+      h('button', { class: 'btn', type: 'submit' }, 'Add link')),
+      h('form', {
+        class: 'form',
+        onsubmit: safe(async (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const file = form.elements.video.files[0];
+          if (!file) throw new Error('Choose an MP4 or WebM video file.');
+          if (file.size > 18 * 1024 * 1024) throw new Error('Video uploads are limited to 18 MB.');
+          const response = await fetch('/api/entertainment18/upload', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': file.type,
+              'X-Video-Title': form.elements.title.value,
+            },
+            body: file,
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || 'Video upload failed.');
+          form.reset();
+          await loadVideos();
+          toast(`Added "${result.video.title}"`);
+        }),
+      },
+      field('Title', h('input', { name: 'title', maxlength: 120, required: true })),
+      field('MP4 or WebM file (max 18 MB)', h('input', { name: 'video', type: 'file', accept: 'video/mp4,video/webm', required: true })),
+      h('button', { class: 'btn', type: 'submit' }, 'Upload video')))
+    : null;
+
+  const content = h('div', { class: 'entertainment-page' },
+    h('section', { class: 'card entertainment-section' },
+      h('h2', {}, page.title),
+      h('p', { class: 'muted' }, page.description),
+      search),
+    adminPanel,
+    h('section', { class: 'card video-grid-container' }, grid));
+  layout(page.title, content, { back: '#/dashboard' });
+  void loadVideos();
 }
 
 function communityPostCard(section, post) {

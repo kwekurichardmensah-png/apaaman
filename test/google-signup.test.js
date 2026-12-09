@@ -135,6 +135,80 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
   assert.equal(people.users[0].name, 'Abigail');
   assert.equal(people.users[0].is_bot, 1);
 
+  const chatMembersResponse = await fetch(`${baseUrl}/api/chat-members`, {
+    headers: { Authorization: `Bearer ${created.token}` },
+  });
+  assert.equal(chatMembersResponse.status, 200);
+  const chatMembers = await chatMembersResponse.json();
+  assert.equal(chatMembers.users.some((user) => user.id === created.user.id), false);
+  assert.equal(chatMembers.users.some((user) => user.phone === '+15550000001'), true);
+  assert.equal(chatMembers.users.some((user) => user.is_bot), false);
+  const crushTarget = chatMembers.users.find((user) => user.phone === '+15550000001');
+  const crushResponse = await fetch(`${baseUrl}/api/users/${crushTarget.id}/crush`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${created.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(crushResponse.status, 200);
+  const { message: crushMessage } = await crushResponse.json();
+  assert.equal(crushMessage.body, 'Someone has a crush on you 💗');
+  assert.equal(crushMessage.sender_name, 'New Member');
+  const duplicateCrush = await fetch(`${baseUrl}/api/users/${crushTarget.id}/crush`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${created.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(duplicateCrush.status, 409);
+  const refreshedChatMembers = await fetch(`${baseUrl}/api/chat-members`, {
+    headers: { Authorization: `Bearer ${created.token}` },
+  });
+  const refreshedMembers = await refreshedChatMembers.json();
+  assert.equal(refreshedMembers.users.find((user) => user.id === crushTarget.id).has_sent_crush, 1);
+
+  const profilePhotos = [];
+  for (let index = 0; index < 6; index += 1) {
+    const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.token}`, 'Content-Type': 'image/jpeg' },
+      body: Buffer.from(`photo-${index}`),
+    });
+    assert.equal(uploadResponse.status, 200);
+    const { url } = await uploadResponse.json();
+    const addPhotoResponse = await fetch(`${baseUrl}/api/me/photos`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${created.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    assert.equal(addPhotoResponse.status, 200);
+    profilePhotos.push(url);
+  }
+  const seventhUpload = await fetch(`${baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${created.token}`, 'Content-Type': 'image/jpeg' },
+    body: Buffer.from('seventh-photo'),
+  });
+  const { url: seventhUrl } = await seventhUpload.json();
+  const overLimitResponse = await fetch(`${baseUrl}/api/me/photos`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${created.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: seventhUrl }),
+  });
+  assert.equal(overLimitResponse.status, 400);
+  assert.match((await overLimitResponse.json()).error, /up to 6 profile photos/);
+  const profileResponse = await fetch(`${baseUrl}/api/users/${created.user.id}`, {
+    headers: { Authorization: `Bearer ${created.token}` },
+  });
+  assert.equal(profileResponse.status, 200);
+  const profile = await profileResponse.json();
+  assert.deepEqual(profile.photos.map((photo) => photo.url), profilePhotos);
+  assert.equal(profile.user.avatar, profilePhotos[0]);
+
   const phoneLogin = await post('/api/me/phone-login', {
     phone: '+15550000002',
     pin: '1234',
@@ -151,6 +225,81 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
     phone: '+15550000009',
     pin: '4321',
   });
+  const nonAdminCreate = await fetch(`${baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${created.token}`,
+    },
+    body: JSON.stringify({ name: 'Blocked Member', phone: '+15550000003' }),
+  });
+  assert.equal(nonAdminCreate.status, 403);
+  const invitedPhotoUpload = await fetch(`${baseUrl}/api/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminSignIn.token}`, 'Content-Type': 'image/jpeg' },
+    body: Buffer.from('new-member-photo'),
+  });
+  assert.equal(invitedPhotoUpload.status, 200);
+  const { url: invitedPhotoUrl } = await invitedPhotoUpload.json();
+  const invited = await post('/api/admin/users', {
+    name: 'Invited Member',
+    phone: '+1 (555) 000-0003',
+    role: 'Teacher',
+    area: 'Apam',
+    avatar: invitedPhotoUrl,
+  }, adminSignIn.token);
+  assert.equal(invited.user.phone, '+15550000003');
+  assert.equal(invited.user.email, null);
+  assert.equal(invited.user.avatar, invitedPhotoUrl);
+  assert.equal(invited.user.pin_reset_required, 1);
+  const invitedProfileResponse = await fetch(`${baseUrl}/api/users/${invited.user.id}`, {
+    headers: { Authorization: `Bearer ${adminSignIn.token}` },
+  });
+  assert.equal(invitedProfileResponse.status, 200);
+  assert.deepEqual((await invitedProfileResponse.json()).photos.map((photo) => photo.url), [invitedPhotoUrl]);
+  assert.match(invited.temporaryPin, /^\d{6}$/);
+  const invitedLogin = await post('/api/login', {
+    phone: invited.user.phone,
+    pin: invited.temporaryPin,
+  });
+  assert.equal(invitedLogin.user.id, invited.user.id);
+  assert.equal(invitedLogin.user.pin_reset_required, 1);
+  const changedInvitedPin = await post('/api/me/change-pin', {
+    currentPin: invited.temporaryPin,
+    newPin: '8765',
+  }, invitedLogin.token);
+  assert.equal(changedInvitedPin.user.pin_reset_required, 0);
+  const invitedPhoneLogin = await post('/api/login', {
+    phone: invited.user.phone,
+    pin: '8765',
+  });
+  assert.equal(invitedPhoneLogin.user.id, invited.user.id);
+
+  const botResponse = await fetch(`${baseUrl}/api/admin/bot`, {
+    headers: { Authorization: `Bearer ${adminSignIn.token}` },
+  });
+  const { bot } = await botResponse.json();
+  assert.ok(bot?.id);
+  const botConversation = await post('/api/conversations/direct', { userId: bot.id }, created.token);
+  await post(`/api/conversations/${botConversation.conversation.id}/messages`, {
+    kind: 'text',
+    body: 'Hello Abigail',
+  }, created.token);
+  const removeBotResponse = await fetch(`${baseUrl}/api/admin/bot`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminSignIn.token}` },
+  });
+  assert.equal(removeBotResponse.status, 200);
+  assert.deepEqual(await removeBotResponse.json(), { removed: true });
+  const botAfterRemoval = await fetch(`${baseUrl}/api/admin/bot`, {
+    headers: { Authorization: `Bearer ${adminSignIn.token}` },
+  });
+  assert.equal((await botAfterRemoval.json()).bot, null);
+  const deletedBotChat = await fetch(`${baseUrl}/api/conversations/${botConversation.conversation.id}/messages`, {
+    headers: { Authorization: `Bearer ${created.token}` },
+  });
+  assert.equal(deletedBotChat.status, 404);
+
   const grantResponse = await fetch(`${baseUrl}/api/admin/users/7/admin`, {
     method: 'POST',
     headers: {
@@ -189,6 +338,7 @@ test('Google login provisions immediately and keeps phone/PIN login optional', {
   const db = new DatabaseSync(path.join(dataDir, 'apaaman.db'));
   try {
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM users WHERE google_sub = ?').get('google-new').count, 1);
+    assert.equal(db.prepare('SELECT value FROM app_settings WHERE key = ?').get('abigail_removed').value, '1');
     assert.equal(db.prepare('SELECT user_id FROM sessions WHERE token = ?').get('old-session').user_id, 7);
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
   } finally {

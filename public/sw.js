@@ -1,5 +1,5 @@
 // Service worker: lets the app shell open quickly and when the connection is weak.
-const CACHE = 'apaaman-v13';
+const CACHE = 'apaaman-v18';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/apam-map.svg',
   '/vendor/leaflet/leaflet.css', '/vendor/leaflet/leaflet.js',
