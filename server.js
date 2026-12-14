@@ -37,11 +37,15 @@ const io = new Server(server);
 
 app.disable('x-powered-by');
 app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next(); });
+
+// API routes first - JSON body parser
+app.use('/api', express.json({ limit: '100kb' }));
+
+// Static files after API routes
 app.use('/.well-known', express.static(path.join(__dirname, 'public', '.well-known')));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/vendor/leaflet', express.static(path.join(__dirname, 'node_modules', 'leaflet', 'dist')));
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', immutable: true }));
-app.use('/api', express.json({ limit: '100kb' }));
 
 // ---------------------------------------------------------------- helpers
 class UserError extends Error {
