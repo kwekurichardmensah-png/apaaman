@@ -1,0 +1,38 @@
+name = \" "apaaman\ 
+main = \" "src/index.js\ 
+compatibility_date = \" "2024-12-01\  
+compatibility_flags = [\nodejs_compat\] 
+  
+[[d1_databases]]  
+binding = \" "DB\  
+database_name = \apaaman\  
+database_id = \your-d1-database-id-here\ 
+  
+[[r2_buckets]]  
+binding = UPLOADS  
+bucket_name = apaaman-uploads 
+  
+[[r2_buckets]]  
+binding = ADULT_VIDEOS  
+bucket_name = apaaman-adult-videos 
+  
+[[durable_objects.bindings]]  
+name = WEBSOCKET_SERVER  
+class_name = WebSocketServer 
+  
+[[durable_objects.bindings]]  
+name = PRESENCE  
+class_name = Presence 
+  
+[[kv_namespaces]]  
+binding = SESSIONS  
+id = your-kv-namespace-id-here 
+  
+[vars]  
+GOOGLE_CLIENT_ID = \" "\  
+TMDB_API_KEY = \\  
+APAAMAN_ADMIN_PHONE = \\  
+APAAMAN_ADMIN_PIN = \\ 
+  
+[[triggers]]  
+crons = [\" 0 */6 * * "*\] 
