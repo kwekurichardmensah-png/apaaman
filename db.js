@@ -225,6 +225,34 @@ db.exec(`
     )
   );
   CREATE INDEX IF NOT EXISTS idx_adult_videos_created ON adult_videos(created_at DESC, id DESC);
+
+  CREATE TABLE IF NOT EXISTS saved_listings (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, listing_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS user_reviews (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    reviewer_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rating         INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+    comment        TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL,
+    CHECK (reviewer_id <> target_user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_reviews_target ON user_reviews(target_user_id, id);
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint   TEXT UNIQUE NOT NULL,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
   INSERT OR IGNORE INTO user_photos (user_id, url, created_at)
     SELECT id, avatar, created_at FROM users WHERE avatar IS NOT NULL;
 `);

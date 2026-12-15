@@ -1,38 +1,46 @@
-name = \" "apaaman\ 
-main = \" "src/index.js\ 
-compatibility_date = \" "2024-12-01\  
-compatibility_flags = [\nodejs_compat\] 
-  
-[[d1_databases]]  
-binding = \" "DB\  
-database_name = \apaaman\  
-database_id = \your-d1-database-id-here\ 
-  
-[[r2_buckets]]  
-binding = UPLOADS  
-bucket_name = apaaman-uploads 
-  
-[[r2_buckets]]  
-binding = ADULT_VIDEOS  
-bucket_name = apaaman-adult-videos 
-  
-[[durable_objects.bindings]]  
-name = WEBSOCKET_SERVER  
-class_name = WebSocketServer 
-  
-[[durable_objects.bindings]]  
-name = PRESENCE  
-class_name = Presence 
-  
-[[kv_namespaces]]  
-binding = SESSIONS  
-id = your-kv-namespace-id-here 
-  
-[vars]  
-GOOGLE_CLIENT_ID = \" "\  
-TMDB_API_KEY = \\  
-APAAMAN_ADMIN_PHONE = \\  
-APAAMAN_ADMIN_PIN = \\ 
-  
-[[triggers]]  
-crons = [\" 0 */6 * * "*\] 
+name = "apaaman"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "apaaman"
+database_id = "2de0aafb-f465-455e-a131-2399f4e801a1"
+
+[[r2_buckets]]
+binding = "UPLOADS"
+bucket_name = "apaaman-uploads"
+
+[[r2_buckets]]
+binding = "ADULT_VIDEOS"
+bucket_name = "apaaman-adult-videos"
+
+[[durable_objects.bindings]]
+name = "WEBSOCKET_SERVER"
+class_name = "WebSocketServer"
+
+[[durable_objects.bindings]]
+name = "PRESENCE"
+class_name = "Presence"
+
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "e3ded71efb794ff78471f7e1a4bb00e4"
+
+[assets]
+directory = "public"
+
+[vars]
+GOOGLE_CLIENT_ID = "377564396702-qc62veu0c5f4840eee6oq4acuu1su9e7.apps.googleusercontent.com"
+TMDB_API_KEY = "53d454651e36d23a222b229b4d05eaba"
+APAAMAN_ADMIN_PHONE = "0000000000"
+APAAMAN_ADMIN_PIN = "0000"
+
+[triggers]
+crons = ["0 */6 * * *"]
+
+[durable_objects.migrations]
+tag = "v1"
+new_sqlite_classes = ["WebSocketServer", "Presence"]
+new_classes = [ "WebSocketServer", "Presence" ]
