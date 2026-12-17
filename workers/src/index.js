@@ -9,6 +9,34 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
+const csp = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob:",
+  "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://api.openstreetmap.org https://nominatim.openstreetmap.org https://api.themoviedb.org wss:",
+  "font-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-src https://accounts.google.com https://www.youtube-nocookie.com",
+  "frame-ancestors 'none'",
+  "upgrade-insecure-requests",
+].join('; ');
+
+const securityHeaders = {
+  'Content-Security-Policy': csp,
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self)',
+};
+
+function withSecurityHeaders(headers) {
+  return { ...headers, ...securityHeaders };
+}
+
 class ApiError extends Error {
   constructor(message, status = 500) {
     super(message);
@@ -34,7 +62,7 @@ export default {
     // API routes - handle first
     if (url.pathname === '/health' || url.pathname === '/api/health') {
       return new Response(JSON.stringify({ ok: true }), {
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        headers: withSecurityHeaders({ 'Content-Type': 'application/json', ...corsHeaders })
       });
     }
     
@@ -47,7 +75,10 @@ export default {
     }
     
     // Serve static assets for all other routes
-    return env.ASSETS.fetch(request);
+    const assetResponse = await env.ASSETS.fetch(request);
+    const asset = new Response(assetResponse.body, assetResponse);
+    Object.entries(securityHeaders).forEach(([k, v]) => asset.headers.set(k, v));
+    return asset;
   },
   
   async scheduled(event, env, ctx) {
@@ -314,13 +345,13 @@ async function handleApi(request, env, ctx) {
     
     return new Response(JSON.stringify({ error: 'Not found' }), {
       status: 404,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+      headers: withSecurityHeaders({ 'Content-Type': 'application/json', ...corsHeaders })
     });
   } catch (err) {
     console.error('API error:', err);
     return new Response(JSON.stringify({ error: err.message || 'Internal error' }), {
       status: err.status || 500,
-      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+      headers: withSecurityHeaders({ 'Content-Type': 'application/json', ...corsHeaders })
     });
   }
 }
@@ -439,7 +470,7 @@ async function getMe(request, env, user) {
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json', ...corsHeaders }
+    headers: withSecurityHeaders({ 'Content-Type': 'application/json', ...corsHeaders })
   });
 }
 
@@ -932,13 +963,11 @@ async function deletePushSubscription(request, env, user) {
 
 async function getUserPhotos(request, env, user) {
   const url = new URL(request.url);
-  const userId = parseInt(url.pathname.split('/')[3]);
-  
-  if (!userId || userId === user.id) userId = user.id;
+  const targetUserId = parseInt(url.pathname.split('/')[3]) || user.id;
   
   const result = await env.DB.prepare(
     'SELECT id, url, created_at FROM user_photos WHERE user_id = ? ORDER BY created_at DESC LIMIT 100'
-  ).bind(userId).all();
+  ).bind(targetUserId).all();
   
   return jsonResponse({ photos: result.results });
 }

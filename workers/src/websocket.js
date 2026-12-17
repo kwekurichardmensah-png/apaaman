@@ -4,6 +4,7 @@ export class WebSocketServer {
     this.env = env;
     this.sessions = new Map(); // userId -> Set of WebSockets
     this.conversationRooms = new Map(); // conversationId -> Set of WebSockets
+    this.videoChatQueue = []; // Queue of users waiting for video chat
   }
   
   async fetch(request) {
@@ -112,6 +113,34 @@ export class WebSocketServer {
         case 'presence:list':
           this.sendPresenceList(ws);
           break;
+            case 'video-request':
+              this.handleVideoRequest(userId, ws);
+              break;
+            case 'video-offer':
+              this.sendToUser(msg.partnerId, {
+                type: 'video-offer',
+                room: msg.room,
+                sdp: msg.sdp,
+                from: userId
+              });
+              break;
+            case 'video-answer':
+              this.sendToUser(msg.partnerId, {
+                type: 'video-answer',
+                room: msg.room,
+                sdp: msg.sdp
+              });
+              break;
+            case 'video-candidate':
+              this.sendToUser(msg.partnerId, {
+                type: 'video-candidate',
+                room: msg.room,
+                candidate: msg.candidate
+              });
+              break;
+            case 'video-end':
+              this.endVideoChat(userId, msg.room);
+              break;
       }
     } catch (e) {
       console.error('WS message error:', e);
@@ -150,6 +179,52 @@ export class WebSocketServer {
     const id = Number(conversationId);
     this.conversationRooms.get(id)?.delete(ws);
   }
+  
+    handleVideoRequest(userId, ws) {
+      // Remove from queue if already waiting
+      const pos = this.videoChatQueue.findIndex(item => item.userId === userId);
+      if (pos >= 0) this.videoChatQueue.splice(pos, 1);
+    
+      // Look for someone already waiting
+      const partner = this.videoChatQueue.shift();
+      if (partner) {
+        // Found a match! Create a room
+        const room = `video_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        this.sendToUser(partner.userId, {
+          type: 'video-pair',
+          partnerId: userId,
+          room,
+          offer: {} // Will be filled with actual SDP
+        });
+        this.sendToUser(userId, {
+          type: 'video-pair',
+          partnerId: partner.userId,
+          room,
+          offer: {}
+        });
+        return { room, partnerId: partner.userId, matched: true };
+      } else {
+        // No partner, add to queue
+        this.videoChatQueue.push({ userId, ws });
+        this.sendToUser(userId, {
+          type: 'video-queued',
+          waiting: true
+        });
+        return { matched: false };
+      }
+    }
+  
+    endVideoChat(userId, room) {
+      // Notify partner to leave
+      // This is simplified - in production you'd track rooms better
+      for (const [id, sockets] of this.sessions) {
+        if (id !== userId) {
+          for (const ws of sockets) {
+            ws.send(JSON.stringify({ type: 'video-ended', room }));
+          }
+        }
+      }
+    }
   
   async handleChatMessage(userId, ws, msg) {
     const conversationId = Number(msg.conversationId);

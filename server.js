@@ -36,7 +36,29 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 app.disable('x-powered-by');
-app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); next(); });
+// Content-Security-Policy: allows exactly what the app uses (Google sign-in script,
+// YouTube trailers, OpenStreetMap tiles, TMDB posters, blob previews for media).
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' https://accounts.google.com/gsi/client",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' blob: data: https://tile.openstreetmap.org https://image.tmdb.org",
+  "media-src 'self' blob:",
+  "connect-src 'self' https://accounts.google.com/gsi/",
+  "frame-src https://accounts.google.com https://www.youtube-nocookie.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+].join('; ');
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Security-Policy', CSP);
+  res.set('X-Frame-Options', 'DENY');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Permissions-Policy', 'camera=(), microphone=(), payment=(), geolocation=(self)');
+  next();
+});
 
 // API routes first - JSON body parser
 app.use('/api', express.json({ limit: '100kb' }));
@@ -76,8 +98,15 @@ const handle = (fn) => (req, res, next) => {
 };
 function userByToken(token) {
   if (typeof token !== 'string' || !token) return null;
-  return db.get(
-    `SELECT ${AUTH_USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`, token);
+  const now = Date.now();
+  const user = db.get(
+    `SELECT ${AUTH_USER_COLS}, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`, token);
+  if (!user) return null;
+  if (user.expires_at && user.expires_at < now) {
+    db.run('DELETE FROM sessions WHERE token = ?', token);
+    return null;
+  }
+  return user;
 }
 
 function auth(req, res, next) {
@@ -106,7 +135,14 @@ function requireAdultAttestation(req, res, next) {
 
 function startSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', token, userId, Date.now());
+  const now = Date.now();
+  const expiresAt = now + 90 * 24 * 60 * 60 * 1000; // 90 days
+  try {
+    db.run('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', token, userId, now, expiresAt);
+  } catch (e) {
+    if (!e.message.includes('expires_at')) throw e;
+    db.run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', token, userId, now);
+  }
   return { token, user: getUser(userId, true) };
 }
 
@@ -413,23 +449,42 @@ function getBotReply(question) {
   }
   const stopWords = new Set(['about', 'what', 'when', 'where', 'which', 'who', 'why', 'how', 'the', 'is', 'are', 'can', 'please']);
   const terms = query.match(/[a-z0-9]+/g)?.filter((term) => term.length >= 3 && !stopWords.has(term)) || [];
-  const matches = [];
-  for (const entry of fs.readdirSync(BOT_DIR, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    if (!/\.(txt|md|csv|json)$/i.test(entry.name)) continue;
-    const source = fs.readFileSync(path.join(BOT_DIR, entry.name), 'utf8');
-    const chunks = source.split(/\n{2,}|(?<=\.)\s+/).map((chunk) => chunk.trim()).filter(Boolean);
-    for (const chunk of chunks) {
-      const lower = chunk.toLowerCase();
-      const score = terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0);
-      if (score > 0) matches.push({ score, chunk, file: entry.name });
+
+  // mtime-keyed cache: [mtime string, entries array]
+  if (!getBotReply._cache) getBotReply._cache = { mtime: '', entries: new Map() };
+  const currentMtime = fs.statSync(BOT_DIR, { withFileTypes: true }).mtime.toISOString();
+  if (getBotReply._cache.mtime !== currentMtime) {
+    getBotReply._cache.entries.clear();
+    getBotReply._cache.mtime = currentMtime;
+  }
+
+  const queryKey = terms.sort().join('|');
+  let cached = getBotReply._cache.entries.get(queryKey);
+  if (cached === undefined) {
+    const matches = [];
+    const cacheDir = fs.readdirSync(BOT_DIR, { withFileTypes: true });
+    for (const entry of cacheDir) {
+      if (!entry.isFile()) continue;
+      if (!/\.(txt|md|csv|json)$/i.test(entry.name)) continue;
+      const source = fs.readFileSync(path.join(BOT_DIR, entry.name), 'utf8');
+      const chunks = source.split(/\n{2,}|(?<=\.)\s+/).map((chunk) => chunk.trim()).filter(Boolean);
+      for (const chunk of chunks) {
+        const lower = chunk.toLowerCase();
+        const score = terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0);
+        if (score > 0) matches.push({ score, chunk, file: entry.name });
+      }
     }
+    matches.sort((a, b) => b.score - a.score);
+    if (matches.length) {
+      const best = matches[0];
+      cached = { chunk: best.chunk.slice(0, 800), file: best.file };
+    } else {
+      cached = null;
+    }
+    getBotReply._cache.entries.set(queryKey, cached);
   }
-  matches.sort((a, b) => b.score - a.score);
-  if (matches.length) {
-    const best = matches.find((match) => match.score === Math.max(matches[0].score, 1));
-    return `${best.chunk.slice(0, 800)}\n\nSource: ${best.file}`;
-  }
+  const result = cached;
+  if (result?.chunk) return `${result.chunk}\n\nSource: ${result.file}`;
   return 'I could not find that in the information available to me. Try asking in a different way or ask an administrator to add a knowledge file.';
 }
 
@@ -906,9 +961,17 @@ app.post('/api/conversations/:id/read', auth, handle((req) => {
 }));
 
 // ---------------------------------------------------------------- photos
+const uploadCounts = new Map();
 app.post('/api/upload', auth,
   express.raw({ type: Object.keys(IMAGE_TYPES), limit: '8mb' }),
   handle((req) => {
+    const key = `upload:${req.user.id}`;
+    const record = uploadCounts.get(key) || { count: 0, resetAt: 0 };
+    const now = Date.now();
+    if (record.resetAt <= now) { uploadCounts.set(key, { count: 0, resetAt: now + 3600000 }); }
+    const allowed = uploadCounts.get(key);
+    if (allowed.count >= 40) fail('You can upload up to 40 photos per hour.', 429);
+    allowed.count += 1;
     const ext = IMAGE_TYPES[req.get('content-type')];
     if (!ext || !Buffer.isBuffer(req.body) || !req.body.length) fail('Please choose a photo (JPG, PNG, WEBP or GIF).');
     const name = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
@@ -1360,6 +1423,13 @@ io.on('connection', (socket) => {
     }
   });
 });
+
+// ---------------------------------------------------------------- maintenance
+setInterval(() => {
+  const now = Date.now();
+  const deleted = db.run('DELETE FROM sessions WHERE expires_at < ?', now);
+  if (deleted.changes > 0) console.log(`Cleaned up ${deleted.changes} expired sessions`);
+}, 60 * 60 * 1000);
 
 // ---------------------------------------------------------------- start
 server.listen(PORT, '0.0.0.0', () => {

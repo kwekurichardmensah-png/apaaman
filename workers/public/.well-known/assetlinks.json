@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "site.apaaman.app",
+      "sha256_cert_fingerprints": [
+        "40:AC:25:AF:B9:A1:9D:79:A8:AE:FC:C4:04:E7:3A:AF:BF:52:60:91:04:D3:E4:3B:A2:F4:C7:EA:6A:53:8D:60"
+      ]
+    }
+  }
+]

@@ -44,6 +44,7 @@ const market = { q: '', cat: '' };
 let peopleQ = '';
 let chatQ = '';
 const onlineUsers = new Map();
+let videoCallActive = false;
 let installPrompt = null;
 let googleScriptPromise = null;
 let themeTimeout = null;
@@ -158,6 +159,119 @@ function searchBox(placeholder, value, onChange) {
 function openImage(src) {
   const v = h('div', { class: 'viewer', onclick: () => v.remove() }, h('img', { src, alt: '' }));
   document.body.append(v);
+}
+
+// ------------------------------------------------------------ video chat
+let localVideo = null;
+let remoteVideo = null;
+let pc = null;
+let signalingSocket = null;
+let videoPeerId = null;
+const SIGNALING_URL = '/api/ws';
+const VIDEO_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+async function joinVideoChat() {
+  if (videoCallActive) return;
+  
+  const v = h('div', { class: 'v-overlay' });
+  document.body.append(v);
+  
+  const container = h('div', { class: 'v-container' },
+    h('video', { id: 'local-video', autoplay: true, muted: true, class: 'v-video' }),
+    h('video', { id: 'remote-video', autoplay: true, class: 'v-video' }),
+    h('button', { class: 'v-end', onclick: (e) => { e.target.closest('.v-overlay').remove(); endVideoChat(); } }, '✕'),
+    h('div', { id: 'v-status', class: 'v-status' }, 'Connecting...')
+  );
+  v.append(container);
+  
+  localVideo = document.getElementById('local-video');
+  remoteVideo = document.getElementById('remote-video');
+  
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    localVideo.srcObject = stream;
+  } catch (err) {
+    document.getElementById('v-status').textContent = 'Microphone/camera required';
+    return;
+  }
+  
+  // Connect to signaling
+  signalingSocket = new WebSocket(`${SIGNALING_URL}?token=${token}`);
+  signalingSocket.onmessage = async (e) => handleSignaling(JSON.parse(e.data));
+}
+
+function handleSignaling(msg) {
+  const statusEl = document.getElementById('v-status');
+  
+  switch (msg.type) {
+    case 'video-pair':
+      statusEl.textContent = 'Partner found!';
+      videoPeerId = msg.partnerId;
+      setupPeerConnection(msg.partnerId);
+      break;
+    case 'video-queued':
+      statusEl.textContent = 'Waiting for partner... (' + (msg.waiting || 0) + ' in queue)';
+      break;
+    case 'video-offer':
+      statusEl.textContent = 'Receiving offer...';
+      setupPeerConnection(msg.from);
+      pc.setRemoteDescription(msg.sdp);
+      pc.createAnswer().then(answer => {
+        pc.setLocalDescription(answer);
+        signalingSocket.send(JSON.stringify({ type: 'video-answer', partnerId: msg.from, room: msg.room, sdp: answer }));
+      });
+      break;
+    case 'video-answer':
+      statusEl.textContent = 'Answer received, connecting...';
+      pc.setRemoteDescription(msg.sdp);
+      break;
+    case 'video-candidate':
+      pc.addIceCandidate(msg.candidate).catch(() => {});
+      break;
+    case 'video-ended':
+      endVideoChat();
+      break;
+  }
+}
+
+async function setupPeerConnection(partnerId) {
+  pc = new RTCPeerConnection(VIDEO_CONFIG);
+  
+  pc.onicecandidate = (event) => {
+    if (event.candidate) {
+      signalingSocket.send(JSON.stringify({ type: 'video-candidate', partnerId, room: null, candidate: event.candidate }));
+    }
+  };
+  
+  pc.ontrack = (event) => {
+    remoteVideo.srcObject = event.streams[0];
+  };
+  
+  if (localVideo.srcObject) {
+    event.streams[0].getTracks().forEach(track => pc.addTrack(track, event.streams[0]));
+  }
+  
+  if (videoPeerId) {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    signalingSocket.send(JSON.stringify({ type: 'video-offer', partnerId, room: null, sdp: offer }));
+  }
+}
+
+function endVideoChat() {
+  if (pc) pc.close();
+  pc = null;
+  videoPeerId = null;
+  videoCallActive = false;
+  if (signalingSocket) {
+    signalingSocket.close();
+    signalingSocket = null;
+  }
+  document.querySelectorAll('.v-overlay').forEach(el => el.remove());
+  if (localVideo && localVideo.srcObject) {
+    localVideo.srcObject.getTracks().forEach(t => t.stop());
+    localVideo.srcObject = null;
+  }
 }
 
 // ------------------------------------------------------------ photos
@@ -347,7 +461,7 @@ function bottomNav() {
       'aria-current': active === key ? 'page' : null,
     },
       h('span', { class: 'ic' }, icon, key === 'chats' && unread ? h('span', { class: 'badge' }, unread > 99 ? '99+' : unread) : null),
-      h('span', {}, label))));
+        h('span', {}, label))));
 }
 
 function updateNav() {
@@ -772,6 +886,7 @@ async function renderAdminUsers(alive) {
         role: data.get('role'),
         area: data.get('area'),
         bio: data.get('bio'),
+        avatar: data.get('avatar'),
       });
       toast('Abigail profile updated');
       render();
@@ -781,6 +896,7 @@ async function renderAdminUsers(alive) {
     field('Role', h('input', { name: 'role', value: bot?.role || 'Assistant', maxlength: 40 })),
     field('Area', h('input', { name: 'area', value: bot?.area || 'Apaaman', maxlength: 40 })),
     field('Profile details', h('textarea', { name: 'bio', maxlength: 500, rows: 3 }, bot?.bio || 'Age 22 · Community assistant')),
+    field('Avatar URL', h('input', { name: 'avatar', value: bot?.avatar || '/uploads/abigail-profile.jpg', maxlength: 300 })),
     h('button', { class: 'btn primary', type: 'submit' }, 'Save bot profile'),
   ]);
 
@@ -889,7 +1005,7 @@ async function renderChats(alive) {
       ? empty('🔎', 'No matching chats', 'Try a name or message preview.')
       : empty('💬', 'No chats yet', 'Find someone in People and send them a message, or start a group.',
         h('a', { class: 'btn primary', href: '#/people' }, 'Find people')));
-  layout('Chats', content, { actions: [h('a', { class: 'btn small', href: '#/newgroup' }, '+ Group')] });
+  layout('Chats', content, { actions: [me && !videoCallActive ? h('button', { class: 'v-trigger small', onclick: joinVideoChat, title: 'Random Video Chat', 'aria-label': 'Random Video Chat' }, '📹') : null, h('a', { class: 'btn small', href: '#/newgroup' }, '+ Group')].filter(Boolean) });
 }
 
 async function renderDashboard(alive) {

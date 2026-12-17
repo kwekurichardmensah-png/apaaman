@@ -35,8 +35,10 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS sessions (
     token      TEXT PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER
   );
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
   CREATE TABLE IF NOT EXISTS conversations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -78,6 +80,7 @@ db.exec(`
     created_at  INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status, id);
+  CREATE INDEX IF NOT EXISTS idx_listings_user ON listings(user_id, id DESC);
 
   CREATE TABLE IF NOT EXISTS rides (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -94,6 +97,7 @@ db.exec(`
     created_at  INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_rides_status ON rides(status, id);
+  CREATE INDEX IF NOT EXISTS idx_rides_user ON rides(user_id, id DESC);
 
   CREATE TABLE IF NOT EXISTS community_posts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,6 +140,12 @@ if (!messageColumns.some((column) => column.name === 'edited_at')) {
 if (!messageColumns.some((column) => column.name === 'deleted_at')) {
   db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER');
 }
+
+const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all();
+if (!sessionColumns.some((column) => column.name === 'expires_at')) {
+  db.exec('ALTER TABLE sessions ADD COLUMN expires_at INTEGER');
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)');
 
 const currentUserColumns = db.prepare('PRAGMA table_info(users)').all();
 const userColumnsByName = new Map(currentUserColumns.map((column) => [column.name, column]));

@@ -48,3 +48,8 @@ new_classes = [ "WebSocketServer", "Presence" ]
 [[migrations]]
 tag = "v1"
 new_classes = [ "WebSocketServer", "Presence" ]
+
+# Custom domain routes - uncomment after confirming domain ownership in Cloudflare
+# [[routes]]
+# patterns = ["apaaman.site/*"]
+# script = "apaaman"
